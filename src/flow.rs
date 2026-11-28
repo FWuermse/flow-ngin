@@ -43,7 +43,7 @@ use crate::{
     loading::Startup,
     pick::{PickId, draw_to_pick_buffer},
     pipelines::transparent::{
-        mk_transparency_bind_group, mk_transparency_bind_group_layout, TransparencyUniform,
+        TransparencyUniform, mk_transparency_bind_group, mk_transparency_bind_group_layout,
     },
     render::{Flat, Geometry, Instanced, Render},
     resources::{Asset, LoadErr, load_assets},
@@ -52,7 +52,6 @@ use wgpu::util::DeviceExt;
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
-
 
 ///
 /// This is the Output Type for every lifecycle hook where the user can pass async events that are
@@ -313,12 +312,14 @@ impl<'a, State: Default> AppState<State> {
         match self.ctx.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
             | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => Some(tex),
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded => None,
-            wgpu::CurrentSurfaceTexture::Outdated
-            | wgpu::CurrentSurfaceTexture::Lost => {
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => None,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 let size = self.ctx.window.inner_size();
-                log::warn!("Surface lost/outdated, needs reconfigure ({}x{})", size.width, size.height);
+                log::warn!(
+                    "Surface lost/outdated, needs reconfigure ({}x{})",
+                    size.width,
+                    size.height
+                );
                 None
             }
             wgpu::CurrentSurfaceTexture::Validation => {
@@ -406,12 +407,10 @@ impl<'a, State: Default> AppState<State> {
         );
         // TODO: different view for golden img testing
         #[cfg(not(feature = "integration-tests"))]
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor {
-                format: Some(self.ctx.config.format.add_srgb_suffix()),
-                ..Default::default()
-            });
+        let view = output.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.ctx.config.format.add_srgb_suffix()),
+            ..Default::default()
+        });
 
         #[cfg(feature = "integration-tests")]
         let (tex, msaa_tex, depth) = {
@@ -650,7 +649,9 @@ impl<'a, State: Default> AppState<State> {
                 })
                 .unwrap();
             rx.receive().await.unwrap().unwrap();
-            let data = buffer_slice.get_mapped_range().expect("GPU readback buffer must be mapped");
+            let data = buffer_slice
+                .get_mapped_range()
+                .expect("GPU readback buffer must be mapped");
             let (width, height) = self.get_with_height();
             let buffer =
                 image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, data).unwrap();
@@ -735,7 +736,9 @@ pub(crate) enum FlowEvent<State: 'static, Event: 'static> {
     WakeTasks,
     StartupReady,
     #[cfg(target_arch = "wasm32")]
-    Initialized { state: AppState<State> },
+    Initialized {
+        state: AppState<State>,
+    },
     #[allow(dead_code)]
     Id((u32, HashSet<usize>)),
     #[allow(dead_code)]
@@ -763,7 +766,8 @@ impl<State, Event> Debug for FlowEvent<State, Event> {
             Self::Initialized { .. } => f.write_str("Initialized"),
             Self::Id(arg0) => f.debug_tuple("Id").field(arg0).finish(),
             Self::Mut(_) => f.write_str("Mut(|&mut State| -> {...})"),
-            Self::Loaded { recipient, .. } => f.debug_struct("Loaded")
+            Self::Loaded { recipient, .. } => f
+                .debug_struct("Loaded")
                 .field("recipient", recipient)
                 .finish(),
             Self::Custom(_) => f.write_str("Custom(E)"),
@@ -988,20 +992,24 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
             ctx.camera
                 .controller
                 .handle_mouse_motion(dx, dy, &ctx.mouse.pressed);
+            ctx.camera.controller.handle_raw_motion(dx, dy);
         }
-        self.graphics_flows.iter_mut().enumerate().for_each(|(flow_id, f)| {
-            let events = f.on_device_events(&state.ctx, &mut state.state, &event);
-            let proxy = self.proxy.clone();
-            handle_flow_output(
-                #[cfg(not(target_arch = "wasm32"))]
-                &self.async_runtime,
-                &mut state.state,
-                &mut state.ctx,
-                proxy,
-                flow_id,
-                events,
-            );
-        });
+        self.graphics_flows
+            .iter_mut()
+            .enumerate()
+            .for_each(|(flow_id, f)| {
+                let events = f.on_device_events(&state.ctx, &mut state.state, &event);
+                let proxy = self.proxy.clone();
+                handle_flow_output(
+                    #[cfg(not(target_arch = "wasm32"))]
+                    &self.async_runtime,
+                    &mut state.state,
+                    &mut state.ctx,
+                    proxy,
+                    flow_id,
+                    events,
+                );
+            });
     }
 
     fn window_event(
@@ -1061,19 +1069,22 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
             state.resize(size.width, size.height);
         }
 
-        self.graphics_flows.iter_mut().enumerate().for_each(|(flow_id, f)| {
-            let events = f.on_window_events(&state.ctx, &mut state.state, &event);
-            let proxy = self.proxy.clone();
-            handle_flow_output(
-                #[cfg(not(target_arch = "wasm32"))]
-                &self.async_runtime,
-                &mut state.state,
-                &mut state.ctx,
-                proxy,
-                flow_id,
-                events,
-            );
-        });
+        self.graphics_flows
+            .iter_mut()
+            .enumerate()
+            .for_each(|(flow_id, f)| {
+                let events = f.on_window_events(&state.ctx, &mut state.state, &event);
+                let proxy = self.proxy.clone();
+                handle_flow_output(
+                    #[cfg(not(target_arch = "wasm32"))]
+                    &self.async_runtime,
+                    &mut state.state,
+                    &mut state.ctx,
+                    proxy,
+                    flow_id,
+                    events,
+                );
+            });
 
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -1093,19 +1104,22 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                         if self.time_since_tick
                             >= Duration::from_millis(state.ctx.tick_duration_millis)
                         {
-                            self.graphics_flows.iter_mut().enumerate().for_each(|(flow_id, f)| {
-                                let events = f.on_tick(&state.ctx, &mut state.state);
-                                let proxy = self.proxy.clone();
-                                handle_flow_output(
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    &self.async_runtime,
-                                    &mut state.state,
-                                    &mut state.ctx,
-                                    proxy,
-                                    flow_id,
-                                    events,
-                                );
-                            });
+                            self.graphics_flows
+                                .iter_mut()
+                                .enumerate()
+                                .for_each(|(flow_id, f)| {
+                                    let events = f.on_tick(&state.ctx, &mut state.state);
+                                    let proxy = self.proxy.clone();
+                                    handle_flow_output(
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        &self.async_runtime,
+                                        &mut state.state,
+                                        &mut state.ctx,
+                                        proxy,
+                                        flow_id,
+                                        events,
+                                    );
+                                });
                             self.time_since_tick = Duration::from_millis(0);
                         }
                         // Update the camera
@@ -1125,21 +1139,28 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                             bytemuck::cast_slice(&[state.ctx.camera.uniform]),
                         );
                         // Update the light
-                        state.ctx.light_update.update(&mut state.ctx.light.uniform,  &state.ctx.camera.camera, dt);
+                        state.ctx.light_update.update(
+                            &mut state.ctx.light.uniform,
+                            &state.ctx.camera.camera,
+                            dt,
+                        );
                         // Update custom stuff
-                        self.graphics_flows.iter_mut().enumerate().for_each(|(flow_id, f)| {
-                            let events = f.on_update(&state.ctx, &mut state.state, dt);
-                            let proxy = self.proxy.clone();
-                            handle_flow_output(
-                                #[cfg(not(target_arch = "wasm32"))]
-                                &self.async_runtime,
-                                &mut state.state,
-                                &mut state.ctx,
-                                proxy,
-                                flow_id,
-                                events,
-                            );
-                        });
+                        self.graphics_flows
+                            .iter_mut()
+                            .enumerate()
+                            .for_each(|(flow_id, f)| {
+                                let events = f.on_update(&state.ctx, &mut state.state, dt);
+                                let proxy = self.proxy.clone();
+                                handle_flow_output(
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    &self.async_runtime,
+                                    &mut state.state,
+                                    &mut state.ctx,
+                                    proxy,
+                                    flow_id,
+                                    events,
+                                );
+                            });
                     }
                     Err(e) => {
                         log::error!("Unable to render: {}", e);
@@ -1166,8 +1187,11 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                             ) {
                                 flow_ids.clone().into_iter().for_each(|flow_id| {
                                     self.graphics_flows.get_mut(flow_id).map(|flow| {
-                                        let events =
-                                            flow.on_click(&state.ctx, &mut state.state, PickId(pick_id));
+                                        let events = flow.on_click(
+                                            &state.ctx,
+                                            &mut state.state,
+                                            PickId(pick_id),
+                                        );
                                         let proxy = self.proxy.clone();
                                         handle_flow_output(
                                             #[cfg(not(target_arch = "wasm32"))]
@@ -1310,7 +1334,11 @@ fn spawn_load<State: 'static, Event: Send + 'static>(
     let task = async move {
         let result = load_assets(paths, gpu).await;
         if proxy
-            .send_event(FlowEvent::Loaded { recipient, event, result })
+            .send_event(FlowEvent::Loaded {
+                recipient,
+                event,
+                result,
+            })
             .is_err()
         {
             log::debug!("Event loop closed before asset delivery");

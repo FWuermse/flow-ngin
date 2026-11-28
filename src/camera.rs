@@ -19,9 +19,22 @@ pub const OPENGL_TO_WGPU_MATRIX: cgmath::Matrix4<f32> = cgmath::Matrix4::from_co
 
 const SAFE_FRAC_PI_2: f32 = FRAC_PI_2 - 0.0001;
 
-pub(crate) fn screen_to_ndc(mouse_x: f32, mouse_y: f32, width: f32, height: f32) -> cgmath::Vector3<f32> {
-    let x = if width == 0.0 { 0.0 } else { (2.0 * mouse_x / width) - 1.0 };
-    let y = if height == 0.0 { 0.0 } else { 1.0 - (2.0 * mouse_y) / height };
+pub(crate) fn screen_to_ndc(
+    mouse_x: f32,
+    mouse_y: f32,
+    width: f32,
+    height: f32,
+) -> cgmath::Vector3<f32> {
+    let x = if width == 0.0 {
+        0.0
+    } else {
+        (2.0 * mouse_x / width) - 1.0
+    };
+    let y = if height == 0.0 {
+        0.0
+    } else {
+        1.0 - (2.0 * mouse_y) / height
+    };
     let z = 1.0;
     Vector3::new(x, y, z)
 }
@@ -163,12 +176,10 @@ impl Projection {
             "Width value {} is too large to be represented as f32.",
             width
         ))?;
-        let height = height.to_f32().ok_or(
-            anyhow::anyhow!(
-                "Height value {} is too large to be represented as f32.",
-                height
-            )
-        )?;
+        let height = height.to_f32().ok_or(anyhow::anyhow!(
+            "Height value {} is too large to be represented as f32.",
+            height
+        ))?;
         let aspect = width / height;
         Ok(Self {
             aspect,
@@ -204,6 +215,8 @@ pub trait CameraControl: std::fmt::Debug {
     fn handle_mouse_motion(&mut self, _dx: f64, _dy: f64, _pressed: &MouseButtonState) {}
     /// Called once per frame before the camera uniform is written.
     fn update(&mut self, camera: &mut Camera, dt: Duration);
+    /// Raw device motion only, never cursor movement; unbounded, so suited to a locked cursor.
+    fn handle_raw_motion(&mut self, _dx: f64, _dy: f64) {}
 }
 
 /// Leaves the camera alone; the application positions it.
@@ -448,14 +461,17 @@ mod kani_proofs {
             zfar: 100.0,
         };
         proj.resize(w, h);
-        kani::assert(proj.aspect.is_finite(), "aspect ratio must be finite for non-zero dimensions");
+        kani::assert(
+            proj.aspect.is_finite(),
+            "aspect ratio must be finite for non-zero dimensions",
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cgmath::{assert_relative_eq, Deg, InnerSpace, Rad, SquareMatrix};
+    use cgmath::{Deg, InnerSpace, Rad, SquareMatrix, assert_relative_eq};
 
     // --- screen_to_ndc ---
 
@@ -490,7 +506,10 @@ mod tests {
         let mut proj = Projection::new(800, 600, Deg(45.0), 0.1, 100.0).unwrap();
         let aspect_before = proj.aspect;
         proj.resize(800, 0);
-        assert!(proj.aspect.is_finite(), "resize with zero height must not produce infinite aspect");
+        assert!(
+            proj.aspect.is_finite(),
+            "resize with zero height must not produce infinite aspect"
+        );
         assert_relative_eq!(proj.aspect, aspect_before, epsilon = 1e-6);
     }
 
@@ -498,9 +517,15 @@ mod tests {
     #[test]
     fn screen_to_ndc_zero_dimensions_returns_finite() {
         let ndc = screen_to_ndc(0.0, 0.0, 0.0, 600.0);
-        assert!(ndc.x.is_finite(), "zero width must not produce non-finite NDC x");
+        assert!(
+            ndc.x.is_finite(),
+            "zero width must not produce non-finite NDC x"
+        );
         let ndc = screen_to_ndc(0.0, 0.0, 800.0, 0.0);
-        assert!(ndc.y.is_finite(), "zero height must not produce non-finite NDC y");
+        assert!(
+            ndc.y.is_finite(),
+            "zero height must not produce non-finite NDC y"
+        );
     }
 
     // --- Ray::intersect_with_floor ---
@@ -572,11 +597,7 @@ mod tests {
 
     #[test]
     fn view_matrix_is_invertible() {
-        let camera = Camera::new(
-            Point3::new(0.0, 0.0, 5.0),
-            Deg(-90.0),
-            Deg(0.0),
-        );
+        let camera = Camera::new(Point3::new(0.0, 0.0, 5.0), Deg(-90.0), Deg(0.0));
         let m = camera.calc_matrix();
         assert!(m.invert().is_some());
     }
@@ -585,11 +606,7 @@ mod tests {
     fn canonical_camera_matches_look_to_rh() {
         // Camera at origin, yaw = -90°, pitch = 0°
         // direction = (cos(0)*cos(-π/2), sin(0), cos(0)*sin(-π/2)) = (0, 0, -1)
-        let camera = Camera::new(
-            Point3::new(0.0f32, 0.0, 0.0),
-            Rad(-FRAC_PI_2),
-            Rad(0.0f32),
-        );
+        let camera = Camera::new(Point3::new(0.0f32, 0.0, 0.0), Rad(-FRAC_PI_2), Rad(0.0f32));
         let expected = Matrix4::look_to_rh(
             Point3::new(0.0f32, 0.0, 0.0),
             Vector3::new(0.0f32, 0.0, -1.0),

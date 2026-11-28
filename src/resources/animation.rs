@@ -40,6 +40,11 @@ impl<'a> Animation {
         self.time = Instant::now();
     }
 
+    /// Sets the animation time to a specific time
+    pub fn set_time(&mut self, time: Instant) {
+        self.time = time;
+    }
+
     pub fn set_rep_time(&mut self, new_time: f32) {
         self.rep_after_sec = new_time;
     }

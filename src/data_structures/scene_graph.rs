@@ -12,12 +12,12 @@ use wgpu::{Device, Queue, util::DeviceExt};
 
 use crate::{
     context::GPUResource,
+    data_structures::block::index_runs,
     data_structures::{
         instance::{Instance, InstanceRaw},
         model::{self, DrawModel},
     },
     pick::PickId,
-    data_structures::block::index_runs,
     render::{Instanced, Render, checked_instance_count, instance_capacity},
     resources::{
         animation::Keyframes, load_model_obj, mesh::compute_tangents, pick::load_pick_model,
@@ -69,8 +69,11 @@ pub fn to_scene_node(
     mats: &Vec<model::Material>,
     anims: &HashMap<usize, Vec<AnimationClip>>,
 ) -> Box<dyn SceneNode> {
+    // The node's rest transform; clips fall back to it for tracks they don't animate.
+    let (translation, rotation, scale) = node.transform().decomposed();
+    let rest = instance_from_gltf(translation, rotation.into(), scale);
     let animations = match anims.get(&node.index()) {
-        Some(clips) => merge(clips.clone()),
+        Some(clips) => merge(clips.clone(), &rest),
         None => Default::default(),
     };
     let id = id.into();
@@ -157,7 +160,10 @@ pub fn to_scene_node(
                     contents: bytemuck::cast_slice(&indices),
                     usage: wgpu::BufferUsages::INDEX,
                 });
-                let mat_idx = primitive.material().index().unwrap_or(mats.len().saturating_sub(1));
+                let mat_idx = primitive
+                    .material()
+                    .index()
+                    .unwrap_or(mats.len().saturating_sub(1));
 
                 meshes.push(model::Mesh {
                     name: mesh.name().unwrap_or("unknown_mesh").to_string(),
@@ -179,9 +185,7 @@ pub fn to_scene_node(
         }
         None => Box::new(ContainerNode::new(1, animations)),
     };
-    let decomp_pos = node.transform().decomposed();
-    let instance = instance_from_gltf(decomp_pos.0, decomp_pos.1.into(), decomp_pos.2);
-    scene_node.set_local_transform(0, instance);
+    scene_node.set_local_transform(0, rest);
     for child in node.children() {
         let child_node = to_scene_node(id, child, buf, device, mats, anims);
         scene_node.add_child(child_node);
@@ -190,7 +194,11 @@ pub fn to_scene_node(
     scene_node
 }
 
-fn save_current_anim(state: &mut ModelState, clip: &AnimationClip) -> ModelAnimation {
+fn save_current_anim(
+    state: &mut ModelState,
+    clip: &AnimationClip,
+    rest: &Instance,
+) -> ModelAnimation {
     let t_len = state.trans.len();
     let r_len = state.rots.len();
     let s_len = state.scals.len();
@@ -202,21 +210,19 @@ fn save_current_anim(state: &mut ModelState, clip: &AnimationClip) -> ModelAnima
             clip.name
         );
         // Use first frame as default (this is important as child nodes have offsets).
-        // If a track is entirely empty, fill with identity/zero defaults.
-        let default_trans = cgmath::Vector3::new(0.0, 0.0, 0.0);
-        let default_rot = cgmath::Quaternion::new(1.0, 0.0, 0.0, 0.0);
-        let default_scale = cgmath::Vector3::new(1.0, 1.0, 1.0);
+        // If a track is entirely empty, keep the node's rest transform for it, so e.g. a clip
+        // that only rotates a scaled node doesn't reset its scale to 1.
         state.trans.resize(
             max_len,
-            state.trans.first().copied().unwrap_or(default_trans),
+            state.trans.first().copied().unwrap_or(rest.position),
+        );
+        state.rots.resize(
+            max_len,
+            state.rots.first().copied().unwrap_or(rest.rotation),
         );
         state
-            .rots
-            .resize(max_len, state.rots.first().copied().unwrap_or(default_rot));
-        state.scals.resize(
-            max_len,
-            state.scals.first().copied().unwrap_or(default_scale),
-        );
+            .scals
+            .resize(max_len, state.scals.first().copied().unwrap_or(rest.scale));
     }
     // now assume they're all the same length
     let mut instances = Vec::with_capacity(max_len);
@@ -266,7 +272,7 @@ fn save_current_anim(state: &mut ModelState, clip: &AnimationClip) -> ModelAnima
  *      ]
  * }
  */
-fn merge(clips: Vec<AnimationClip>) -> Vec<ModelAnimation> {
+fn merge(clips: Vec<AnimationClip>, rest: &Instance) -> Vec<ModelAnimation> {
     if clips.is_empty() {
         return Vec::new();
     }
@@ -276,7 +282,7 @@ fn merge(clips: Vec<AnimationClip>) -> Vec<ModelAnimation> {
     };
     for clip in clips.iter() {
         if clip.name != state.current_clip {
-            let animation = save_current_anim(&mut state, clip);
+            let animation = save_current_anim(&mut state, clip, rest);
             state.animations.push(animation);
             state.reset(clip);
         }
@@ -298,7 +304,7 @@ fn merge(clips: Vec<AnimationClip>) -> Vec<ModelAnimation> {
         }
     }
     if let Some(clip) = clips.last() {
-        let animation = save_current_anim(&mut state, clip);
+        let animation = save_current_anim(&mut state, clip, rest);
         state.animations.push(animation);
         state.reset(clip);
     }
@@ -753,7 +759,7 @@ impl SceneNode for ContainerNode {
             .zip(instances.into_iter())
             .for_each(|(idx, inst)| self.instances[idx].0 = inst);
     }
-    
+
     fn write_to_buffers_offset(
         &mut self,
         queue: &wgpu::Queue,
@@ -1246,7 +1252,6 @@ impl SceneNode for ModelNode {
         self.get_children_mut()
             .iter_mut()
             .for_each(|child| child.write_to_buffers_offset(queue, device, offset));
-
     }
 }
 
@@ -1463,7 +1468,7 @@ mod tests {
     // merge must not panic on empty input
     #[test]
     fn merge_empty_clips_returns_empty() {
-        let result = merge(vec![]);
+        let result = merge(vec![], &Instance::new());
         assert!(result.is_empty());
     }
 
@@ -1477,13 +1482,34 @@ mod tests {
             keyframes: Keyframes::Rotation(vec![Quaternion::one(), Quaternion::one()]),
             timestamps: vec![0.0, 1.0],
         }];
-        let animations = merge(clips);
+        let animations = merge(clips, &Instance::new());
         assert_eq!(animations.len(), 1);
         assert_eq!(
             animations[0].instances.len(),
             2,
             "instances must match the rotation track length"
         );
+    }
+
+    // Tracks a clip doesn't animate must keep the node's rest transform, not reset to identity.
+    #[test]
+    fn missing_tracks_keep_rest_transform() {
+        use cgmath::{One, Quaternion, Vector3};
+        let rest = Instance {
+            position: Vector3::new(1.0, 2.0, 3.0),
+            rotation: Quaternion::one(),
+            scale: Vector3::new(0.01, 0.01, 0.01),
+        };
+        let clips = vec![AnimationClip {
+            name: "anim1".into(),
+            keyframes: Keyframes::Rotation(vec![Quaternion::one(), Quaternion::one()]),
+            timestamps: vec![0.0, 1.0],
+        }];
+        let animations = merge(clips, &rest);
+        for instance in &animations[0].instances {
+            assert_eq!(instance.scale, rest.scale);
+            assert_eq!(instance.position, rest.position);
+        }
     }
 
     #[test]
