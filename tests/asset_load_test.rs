@@ -128,6 +128,8 @@ impl GraphicsFlow<State, Event> for Loader {
                             assert_eq!(index, 2);
                             assert!(!bytes.is_empty());
                         }
+                        #[cfg(feature = "audio")]
+                        AssetSource::Sound(_) => unreachable!("no sound files requested"),
                     }
                     state.assets.push(asset);
                 }
@@ -175,7 +177,7 @@ impl GraphicsFlow<State, Event> for Loader {
         Out::Empty
     }
 
-    fn on_custom_events(&mut self, _: &Context, _: &mut State, _: Event) -> Option<Event> {
+    fn on_custom_events(&mut self, _: &Context, _: &mut State, _: Event) -> Out<State, Event> {
         panic!("load completion entered custom-event chain")
     }
 

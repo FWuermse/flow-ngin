@@ -18,6 +18,22 @@ crate-type = ["cdylib", "rlib"]
 integration-tests = []
 ui = []
 asset-bundles = ["dep:base64"]
+# Sound playback: rodio on native, browser Web Audio nodes on wasm.
+audio = [
+    "dep:rodio",
+    "dep:js-sys",
+    "web-sys/AudioContext",
+    "web-sys/BaseAudioContext",
+    "web-sys/AudioContextState",
+    "web-sys/AudioBuffer",
+    "web-sys/AudioBufferSourceNode",
+    "web-sys/AudioScheduledSourceNode",
+    "web-sys/AudioNode",
+    "web-sys/AudioParam",
+    "web-sys/GainNode",
+    "web-sys/AudioDestinationNode",
+    "web-sys/EventTarget",
+]
 # Skip and log instanced draws whose instance count exceeds their buffer instead of letting wgpu panic.
 validate-draws = []
 
@@ -45,6 +61,7 @@ futures-intrusive = "0.5.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1.53.2", features = ["full"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "vorbis", "mp3", "flac"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_log = "1.1.0"
@@ -53,6 +70,7 @@ wgpu = { version = "30.0.1", features = ["webgpu", "webgl", "fragile-send-sync-n
 wasm-bindgen = "0.2.129"
 reqwest = { version = "0.13.5" }
 wasm-bindgen-futures = "0.4.79"
+js-sys = { version = "0.3.106", optional = true }
 web-sys = { version = "0.3.106", features = [
     "Document",
     "Window",

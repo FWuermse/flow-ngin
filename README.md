@@ -38,7 +38,10 @@ You may want to use this engine if:
   - [x] Position Interpolation
   - [x] Time-based
 - [x] Camera
-- [ ] Audio
+- [x] Audio (feature `audio`)
+  - [x] wav, ogg, mp3, flac
+  - [x] Volume, fades, looping, pause
+  - [ ] Spatial audio
 - [x] Shading
   - [x] Blinn-Phong
   - [x] Normal Map support
@@ -53,6 +56,38 @@ You may want to use this engine if:
   - [x] Button
   - [x] Icons (including transparency)
   - [x] Responsiveness
+
+## Audio
+
+Enable the `audio` feature. Like every other side effect, sounds are requested by returning an `Out` from a flow hook.
+Files are loaded from `assets/` and cached on first use:
+
+```rust
+use flow_ngin::audio::{AudioCmd, PlaySettings, SoundId};
+
+const MUSIC: SoundId = SoundId(1); // ids are chosen by you, like `PickId`
+
+Out::play("sfx/jump.ogg") // fire-and-forget
+
+Out::Audio(AudioCmd::Play {
+    path: "music.ogg".into(),
+    id: Some(MUSIC),
+    settings: PlaySettings { volume: 0.5, looped: true, fade_in: Some(Duration::from_secs(2)), ..Default::default() },
+})
+Out::Audio(AudioCmd::FadeOut { id: MUSIC, duration: Duration::from_secs(1) }) // also Stop, Pause, Resume, FadeTo, …
+
+ctx.audio.is_finished(MUSIC) // queries work from every hook
+```
+
+Starting a sound with an id that is still playing replaces it.
+To load sounds up front (behind the loading screen), request them like any other asset with `Out::Load`/`Out::LoadBatch`.
+`on_load` receives an `AssetSource::Sound`, and later `Play` commands with that path start instantly.
+
+- **Web:** browsers keep audio muted until the first user gesture, so sounds start with the first click, key press or touch.
+  Safari only added ogg/vorbis support recently, so use mp3 or wav if older Safari versions matter.
+- **Linux:** building natively needs the ALSA headers and `pkg-config` (`apt install libasound2-dev pkg-config` or `dnf install alsa-lib-devel pkgconf`).
+- Without an audio device (e.g. CI) every command does nothing; check with `ctx.audio.is_available()`.
+- At most `audio::MAX_VOICES` (128) sounds play at once; further sounds are dropped with a warning.
 
 ## Tests and Verification
 
