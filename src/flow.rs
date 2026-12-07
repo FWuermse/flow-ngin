@@ -67,6 +67,11 @@ use wasm_bindgen::prelude::*;
 /// `Out::Configure` can be used to modify the Context during runtime for instance to change the tick
 /// speed or the clear colour.
 ///
+/// `Out::Forward` passes an event returned from `on_custom_events` it hands the event to the
+/// next flow sequentially. From any other hook it is discarded.
+///
+/// `Out::Audio` (feature `audio`) plays or controls sounds.
+///
 /// `Empty` is the default output used when no eventing/futures need to be handled.
 ///
 pub enum Out<S, E>
@@ -91,8 +96,28 @@ where
         event: E,
     },
     Configure(Box<dyn FnOnce(&mut Context)>),
+    /// In `on_custom_events`: pass the event to the next flow.
+    Forward(E),
+    /// Play or control a sound.
+    #[cfg(feature = "audio")]
+    Audio(crate::audio::AudioCmd),
     Composed(Vec<Out<S, E>>),
     Empty,
+}
+
+impl<S, E: Send> Out<S, E> {
+    /// Plays the sound file at `path` (relative to `assets/`) once at full volume.
+    #[cfg(feature = "audio")]
+    pub fn play(path: impl Into<String>) -> Self {
+        Self::Audio(crate::audio::AudioCmd::play(path))
+    }
+}
+
+#[cfg(feature = "audio")]
+impl<S, E: Send> From<crate::audio::AudioCmd> for Out<S, E> {
+    fn from(cmd: crate::audio::AudioCmd) -> Self {
+        Self::Audio(cmd)
+    }
 }
 
 impl<S, E: Send> Default for Out<S, E> {
@@ -209,10 +234,9 @@ pub trait GraphicsFlow<S, E: Send> {
 
     /// Handle custom application events.
     ///
-    /// Returns the event if it was not consumed, allowing it to be passed to
-    /// the next flow. Returning `None` means the event was consumed.
-    fn on_custom_events(&mut self, _ctx: &Context, _state: &mut S, event: E) -> Option<E> {
-        Some(event)
+    /// Return `Out::Forward(event)` (also inside `Out::Composed`) to signal it was not consumed.
+    fn on_custom_events(&mut self, _ctx: &Context, _state: &mut S, event: E) -> Out<S, E> {
+        Out::Forward(event)
     }
 
     /// Return renderable objects for this flow.
@@ -753,6 +777,12 @@ pub(crate) enum FlowEvent<State: 'static, Event: 'static> {
         event: Option<Event>,
         result: Result<Vec<Asset>, Vec<LoadErr>>,
     },
+    /// A file requested by `ctx.audio.play`/`preload` was loaded (`None` on failure).
+    #[cfg(feature = "audio")]
+    SoundLoaded {
+        path: String,
+        sound: Option<crate::audio::Sound>,
+    },
     #[allow(dead_code)]
     Exit,
 }
@@ -770,6 +800,8 @@ impl<State, Event> Debug for FlowEvent<State, Event> {
                 .debug_struct("Loaded")
                 .field("recipient", recipient)
                 .finish(),
+            #[cfg(feature = "audio")]
+            Self::SoundLoaded { path, .. } => f.debug_struct("SoundLoaded").field("path", path).finish(),
             Self::Custom(_) => f.write_str("Custom(E)"),
             Self::Exit => f.write_str("Exit"),
         }
@@ -936,6 +968,14 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                 result,
             } => {
                 if let Some(state) = &mut self.state {
+                    #[cfg(feature = "audio")]
+                    if let Ok(assets) = &result {
+                        for asset in assets {
+                            if let crate::resources::AssetSource::Sound(sound) = &asset.source {
+                                state.ctx.audio.insert_cached(&asset.path, sound);
+                            }
+                        }
+                    }
                     if let Some(flow) = self.graphics_flows.get_mut(recipient) {
                         let out = flow.on_load(&state.ctx, &mut state.state, event, result);
                         handle_flow_output(
@@ -950,15 +990,35 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                     }
                 }
             }
+            #[cfg(feature = "audio")]
+            FlowEvent::SoundLoaded { path, sound } => {
+                if let Some(state) = &mut self.state {
+                    state.ctx.audio.finish_load(&path, sound);
+                }
+            }
             FlowEvent::Custom(custom_event) => {
                 if let Some(state) = &mut self.state {
-                    let result = self
-                        .graphics_flows
-                        .iter_mut()
-                        .fold(Some(custom_event), |event, flow| {
-                            flow.on_custom_events(&state.ctx, &mut state.state, event?)
-                        });
-                    if result.is_some() {
+                    // Each flow sees the events the previous flow forwarded.
+                    let mut events = vec![custom_event];
+                    for (flow_id, flow) in self.graphics_flows.iter_mut().enumerate() {
+                        for event in std::mem::take(&mut events) {
+                            let out = flow.on_custom_events(&state.ctx, &mut state.state, event);
+                            let out = take_forwarded(out, &mut events);
+                            handle_flow_output(
+                                #[cfg(not(target_arch = "wasm32"))]
+                                &self.async_runtime,
+                                &mut state.state,
+                                &mut state.ctx,
+                                self.proxy.clone(),
+                                flow_id,
+                                out,
+                            );
+                        }
+                        if events.is_empty() {
+                            break;
+                        }
+                    }
+                    if !events.is_empty() {
                         log::warn!("Warning! Custom event was not consumed this cycle");
                     }
                 }
@@ -1133,6 +1193,13 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                             .camera
                             .uniform
                             .update_view_proj(&state.ctx.camera.camera, &state.ctx.projection);
+                        // Spatial sounds are heard from the camera unless a fixed listener is set.
+                        #[cfg(feature = "audio")]
+                        {
+                            let camera = &state.ctx.camera.camera;
+                            let (position, forward, up) = (camera.position, camera.forward(), camera.up());
+                            state.ctx.audio.follow_camera(position, forward, up);
+                        }
                         state.ctx.queue.write_buffer(
                             &state.ctx.camera.buffer,
                             0,
@@ -1306,6 +1373,21 @@ fn handle_flow_output<State, Event: Send>(
             Some(event),
         ),
         Out::Configure(f) => f(ctx),
+        Out::Forward(_) => {
+            log::warn!("Out::Forward only has an effect when used from on_custom_events hook.");
+        }
+        #[cfg(feature = "audio")]
+        Out::Audio(cmd) => {
+            if let Some(path) = ctx.audio.apply(cmd) {
+                spawn_sound_load(
+                    #[cfg(not(target_arch = "wasm32"))]
+                    async_runtime,
+                    proxy,
+                    ctx.audio.decoder(),
+                    path,
+                );
+            }
+        }
         Out::Composed(outs) => {
             for out in outs {
                 handle_flow_output(
@@ -1320,6 +1402,21 @@ fn handle_flow_output<State, Event: Send>(
             }
         }
         Out::Empty => (),
+    }
+}
+
+/// Moves the `Out::Forward` events of an `on_custom_events` output (top level
+/// or inside `Composed`) into `forwarded` and returns the rest.
+fn take_forwarded<S, E: Send>(out: Out<S, E>, forwarded: &mut Vec<E>) -> Out<S, E> {
+    match out {
+        Out::Forward(event) => {
+            forwarded.push(event);
+            Out::Empty
+        }
+        Out::Composed(outs) => {
+            Out::Composed(outs.into_iter().map(|out| take_forwarded(out, forwarded)).collect())
+        }
+        out => out,
     }
 }
 
@@ -1342,6 +1439,32 @@ fn spawn_load<State: 'static, Event: Send + 'static>(
             .is_err()
         {
             log::debug!("Event loop closed before asset delivery");
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    async_runtime.spawn(task);
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(task);
+}
+
+/// Loads a file requested by an `Out::Audio` command and hands it back via [`FlowEvent::SoundLoaded`].
+#[cfg(feature = "audio")]
+fn spawn_sound_load<State: 'static, Event: Send + 'static>(
+    #[cfg(not(target_arch = "wasm32"))] async_runtime: &tokio::runtime::Runtime,
+    proxy: winit::event_loop::EventLoopProxy<FlowEvent<State, Event>>,
+    decoder: crate::audio::Decoder,
+    path: String,
+) {
+    let task = async move {
+        let sound = match crate::resources::texture::load_binary(&path).await {
+            Ok(bytes) => decoder.decode(bytes).await,
+            Err(err) => Err(err),
+        };
+        let sound = sound
+            .inspect_err(|err| log::error!("Failed to load sound {path}: {err:#}"))
+            .ok();
+        if proxy.send_event(FlowEvent::SoundLoaded { path, sound }).is_err() {
+            log::debug!("Event loop closed before sound delivery");
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -1404,4 +1527,34 @@ pub fn run<State: 'static + Default, Event: Send + 'static>(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn take_forwarded_extracts_nested_forwards_and_keeps_the_rest() {
+        let out: Out<(), u32> = Out::Composed(vec![
+            Out::Forward(1),
+            Out::Composed(vec![Out::Forward(2), Out::Configure(Box::new(|_| {}))]),
+            Out::Empty,
+        ]);
+        let mut forwarded = Vec::new();
+        let rest = take_forwarded(out, &mut forwarded);
+        assert_eq!(forwarded, [1, 2]);
+        let Out::Composed(rest) = rest else { panic!("structure kept") };
+        assert!(matches!(rest[0], Out::Empty));
+        let Out::Composed(inner) = &rest[1] else { panic!("nested structure kept") };
+        assert!(matches!(inner[0], Out::Empty));
+        assert!(matches!(inner[1], Out::Configure(_)));
+    }
+
+    #[test]
+    fn take_forwarded_leaves_consuming_outputs_alone() {
+        let mut forwarded = Vec::new();
+        let rest = take_forwarded(Out::<(), u32>::Empty, &mut forwarded);
+        assert!(forwarded.is_empty());
+        assert!(matches!(rest, Out::Empty));
+    }
 }

@@ -58,6 +58,9 @@ pub enum AssetSource {
     Model(model::Model),
     Scene(Box<dyn SceneNode>),
     Bytes(Vec<u8>),
+    /// A decoded sound (wav, ogg, mp3, flac), playable with `ctx.audio.play_sound`.
+    #[cfg(feature = "audio")]
+    Sound(crate::audio::Sound),
 }
 
 /// A failed asset request.
@@ -126,6 +129,11 @@ pub(crate) async fn load_asset(
         "gltf" | "glb" => load_model_gltf(pick_id, &path, &gpu.device, &gpu.queue)
             .await
             .map(|scene| AssetSource::Scene(scene)),
+        #[cfg(feature = "audio")]
+        "wav" | "ogg" | "mp3" | "flac" => match load_binary(&path).await {
+            Ok(bytes) => gpu.audio.decode(bytes).await.map(AssetSource::Sound),
+            Err(err) => Err(err),
+        },
         _ => load_binary(&path).await.map(AssetSource::Bytes),
     };
     match result {
