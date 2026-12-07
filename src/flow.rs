@@ -1193,6 +1193,13 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                             .camera
                             .uniform
                             .update_view_proj(&state.ctx.camera.camera, &state.ctx.projection);
+                        // Spatial sounds are heard from the camera unless a fixed listener is set.
+                        #[cfg(feature = "audio")]
+                        {
+                            let camera = &state.ctx.camera.camera;
+                            let (position, forward, up) = (camera.position, camera.forward(), camera.up());
+                            state.ctx.audio.follow_camera(position, forward, up);
+                        }
                         state.ctx.queue.write_buffer(
                             &state.ctx.camera.buffer,
                             0,

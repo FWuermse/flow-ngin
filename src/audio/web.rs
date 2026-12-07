@@ -4,6 +4,11 @@
 //!
 //! `AudioBufferSourceNode → GainNode (per voice) → GainNode (master) → destination`
 //!
+//! Spatial voices get a `PannerNode` after their gain node, set to the same
+//! normalized parameters native uses, with its input forced to mono so stereo
+//! files are panned like on native. The listener is the context's
+//! `AudioListener`.
+//!
 //! Whether a voice has finished is derived from the context clock, so no
 //! `onended` callbacks (and no state shared with them) are needed.
 
@@ -13,12 +18,18 @@ use anyhow::anyhow;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen_futures::JsFuture;
+use cgmath::Point3;
 use web_sys::{
-    AudioBuffer, AudioBufferSourceNode, AudioContext, AudioContextState, AudioScheduledSourceNode,
-    GainNode,
+    AudioBuffer, AudioBufferSourceNode, AudioContext, AudioContextState, AudioNode,
+    AudioScheduledSourceNode, ChannelCountMode, DistanceModelType, GainNode, PannerNode,
+    PanningModelType,
 };
 
 use super::PlaySettings;
+use super::spatial::{DistanceModel, Emitter, ListenerPose, PanningModel};
+
+/// Time constant of a spatial voice's movement to a new position, in seconds.
+const MOVE_SMOOTHING: f64 = 0.01;
 
 /// Events that count as a user gesture for the browser's autoplay policy.
 const UNLOCK_EVENTS: [&str; 4] = ["pointerdown", "keydown", "touchend", "mousedown"];
@@ -135,6 +146,8 @@ impl Drop for Output {
 pub(super) struct Voice {
     buffer: AudioBuffer,
     gain: GainNode,
+    /// Between `gain` and the master gain for spatial voices.
+    panner: Option<PannerNode>,
     source: Option<AudioBufferSourceNode>,
     looped: bool,
     speed: f32,
@@ -154,15 +167,57 @@ impl Output {
         self.context.state() == AudioContextState::Running
     }
 
-    pub(super) fn play(&self, _slot: usize, sound: &Sound, settings: PlaySettings) -> Option<Voice> {
+    /// The listener lives in the `AudioContext`, so `_pose` is only used by native.
+    pub(super) fn play(
+        &self,
+        _slot: usize,
+        sound: &Sound,
+        settings: PlaySettings,
+        _pose: &ListenerPose,
+    ) -> Option<Voice> {
         self.voice(sound, settings)
             .inspect_err(|err| log::error!("Failed to start sound: {err:#}"))
             .ok()
     }
 
+    fn panner(&self, emitter: &Emitter) -> anyhow::Result<PannerNode> {
+        let e = emitter.normalized();
+        let panner = self.context.create_panner().map_err(js_err)?;
+        panner.set_panning_model(match e.panning {
+            PanningModel::EqualPower => PanningModelType::Equalpower,
+            PanningModel::Hrtf => PanningModelType::Hrtf,
+        });
+        panner.set_distance_model(match e.distance_model {
+            DistanceModel::Linear => DistanceModelType::Linear,
+            DistanceModel::Inverse => DistanceModelType::Inverse,
+            DistanceModel::Exponential => DistanceModelType::Exponential,
+        });
+        panner.set_ref_distance(e.ref_distance as f64);
+        panner.set_max_distance(e.max_distance as f64);
+        panner.set_rolloff_factor(e.rolloff as f64);
+        // Pan the mono mix, like native does.
+        panner.set_channel_count(1);
+        panner.set_channel_count_mode(ChannelCountMode::Explicit);
+        panner.position_x().set_value(e.position.x);
+        panner.position_y().set_value(e.position.y);
+        panner.position_z().set_value(e.position.z);
+        panner.connect_with_audio_node(&self.master).map_err(js_err)?;
+        Ok(panner)
+    }
+
     fn voice(&self, sound: &Sound, settings: PlaySettings) -> anyhow::Result<Voice> {
         let gain = self.context.create_gain().map_err(js_err)?;
-        gain.connect_with_audio_node(&self.master).map_err(js_err)?;
+        let panner = settings.spatial.as_ref().map(|e| self.panner(e)).transpose()?;
+        let next: &AudioNode = match &panner {
+            Some(panner) => panner,
+            None => &self.master,
+        };
+        if let Err(err) = gain.connect_with_audio_node(next) {
+            if let Some(panner) = &panner {
+                let _ = panner.disconnect();
+            }
+            return Err(js_err(err));
+        }
         let now = self.context.current_time();
         let param = gain.gain();
         match settings.fade_in {
@@ -179,6 +234,7 @@ impl Output {
         let mut voice = Voice {
             buffer: sound.buffer.clone(),
             gain,
+            panner,
             source: None,
             looped: settings.looped,
             speed: if settings.speed.is_finite() && settings.speed > 0.0 {
@@ -193,7 +249,7 @@ impl Output {
             stopped: false,
         };
         if let Err(err) = self.start_source(&mut voice) {
-            let _ = voice.gain.disconnect();
+            self.stop(&mut voice);
             return Err(err);
         }
         Ok(voice)
@@ -261,6 +317,9 @@ impl Output {
             let _ = AudioScheduledSourceNode::stop(&source);
         }
         let _ = voice.gain.disconnect();
+        if let Some(panner) = &voice.panner {
+            let _ = panner.disconnect();
+        }
     }
 
     pub(super) fn pause(&self, voice: &mut Voice) {
@@ -297,6 +356,25 @@ impl Output {
     pub(super) fn release(&self, mut voice: Voice) {
         self.stop(&mut voice);
     }
+
+    pub(super) fn set_listener(&self, pose: &ListenerPose) {
+        let listener = self.context.listener();
+        let (p, f, u) = (pose.position, pose.forward, pose.up);
+        listener.set_position(p.x as f64, p.y as f64, p.z as f64);
+        listener.set_orientation(f.x as f64, f.y as f64, f.z as f64, u.x as f64, u.y as f64, u.z as f64);
+    }
+
+    /// Moves a spatial voice smoothly.
+    pub(super) fn set_position(&self, voice: &mut Voice, position: Point3<f32>, _pose: &ListenerPose) {
+        let Some(panner) = &voice.panner else { return };
+        let now = self.context.current_time();
+        let _ = panner.position_x().set_target_at_time(position.x, now, MOVE_SMOOTHING);
+        let _ = panner.position_y().set_target_at_time(position.y, now, MOVE_SMOOTHING);
+        let _ = panner.position_z().set_target_at_time(position.z, now, MOVE_SMOOTHING);
+    }
+
+    /// The browser recomputes panning itself when the listener moves.
+    pub(super) fn respatialize(&self, _voice: &Voice, _pose: &ListenerPose) {}
 
     pub(super) fn set_master_volume(&self, volume: f32) {
         let now = self.context.current_time();

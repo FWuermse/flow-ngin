@@ -6,6 +6,10 @@
 //! [`Controls`]: one allocation holding the master volume and a block of
 //! atomics per voice slot of [`Audio`](super::Audio). A slot's block is reused
 //! once its source has been dropped.
+//!
+//! Spatial voices mix their sound down to mono and output stereo. The game
+//! thread computes their left/right gains with the Web Audio formulas in
+//! [`spatial`] whenever the listener or the emitter moves.
 
 use std::io::Cursor;
 use std::num::NonZero;
@@ -17,7 +21,13 @@ use rodio::mixer::Mixer;
 use rodio::source::UniformSourceIterator;
 use rodio::{ChannelCount, Sample, SampleRate, Source};
 
+use cgmath::Point3;
+
+use super::spatial::{self, Emitter, ListenerPose};
 use super::{MAX_VOICES, PlaySettings};
+
+/// How long a spatial voice takes to reach new pan gains.
+const PAN_SMOOTHING_SECS: f32 = 0.01;
 
 /// A decoded sound. Voices on the audio thread read the same
 /// samples the cache holds.
@@ -96,14 +106,22 @@ pub(super) struct Output {
 /// A voice playing in the mixer, addressed by its slot in [`Controls`].
 pub(super) struct Voice {
     slot: usize,
+    // Kept on the game thread to recompute the gains when the listener moves.
+    emitter: Option<Emitter>,
 }
 
 impl Output {
-    /// An output feeding a mixer that is not attached to a device.
+    /// A mono output feeding a mixer that is not attached to a device.
     #[cfg(test)]
     pub(super) fn detached() -> (Self, rodio::mixer::MixerSource) {
+        Self::detached_with(1)
+    }
+
+    /// An output with `channels` channels at 10 Hz, not attached to a device.
+    #[cfg(test)]
+    pub(super) fn detached_with(channels: u16) -> (Self, rodio::mixer::MixerSource) {
         let (mixer, source) =
-            rodio::mixer::mixer(NonZero::new(1).unwrap(), NonZero::new(10).unwrap());
+            rodio::mixer::mixer(NonZero::new(channels).unwrap(), NonZero::new(10).unwrap());
         let output = Self {
             _sink: None,
             mixer,
@@ -117,13 +135,20 @@ impl Output {
     }
 
     /// Starts `sound` in voice slot `slot`, which must not have a live source.
-    pub(super) fn play(&self, slot: usize, sound: &Sound, settings: PlaySettings) -> Option<Voice> {
-        self.mixer.add(self.source(slot, sound, settings));
-        Some(Voice { slot })
+    pub(super) fn play(
+        &self,
+        slot: usize,
+        sound: &Sound,
+        settings: PlaySettings,
+        pose: &ListenerPose,
+    ) -> Option<Voice> {
+        self.mixer.add(self.source(slot, sound, settings, pose));
+        Some(Voice { slot, emitter: settings.spatial })
     }
 
-    fn source(&self, slot: usize, sound: &Sound, settings: PlaySettings) -> VoiceSource {
-        self.controls.voices[slot].reset(settings);
+    fn source(&self, slot: usize, sound: &Sound, settings: PlaySettings, pose: &ListenerPose) -> VoiceSource {
+        let pan = settings.spatial.map(|emitter| spatial::gains(&emitter, pose));
+        self.controls.voices[slot].reset(settings, pan.unwrap_or((1.0, 1.0)));
         VoiceSource::new(sound.clone(), settings, self.controls.clone(), slot)
     }
 
@@ -157,6 +182,27 @@ impl Output {
 
     /// Called when a finished voice's slot is reused; the source is already gone.
     pub(super) fn release(&self, _voice: Voice) {}
+
+    /// Native has no listener state of its own (see [`Output::respatialize`]).
+    pub(super) fn set_listener(&self, _pose: &ListenerPose) {}
+
+    /// Moves a spatial voice.
+    pub(super) fn set_position(&self, voice: &mut Voice, position: Point3<f32>, pose: &ListenerPose) {
+        if let Some(emitter) = &mut voice.emitter {
+            emitter.position = position;
+        }
+        self.respatialize(voice, pose);
+    }
+
+    /// Recomputes a spatial voice's gains for the current listener pose.
+    pub(super) fn respatialize(&self, voice: &Voice, pose: &ListenerPose) {
+        if let Some(emitter) = &voice.emitter {
+            let (left, right) = spatial::gains(emitter, pose);
+            let ctl = self.ctl(voice);
+            ctl.pan_left.store(left);
+            ctl.pan_right.store(right);
+        }
+    }
 
     pub(super) fn set_master_volume(&self, volume: f32) {
         self.controls.master.store(volume);
@@ -204,6 +250,9 @@ struct VoiceCtl {
     paused: AtomicBool,
     stopped: AtomicBool,
     finished: AtomicBool,
+    /// Target gains of a spatial voice.
+    pan_left: AtomicF32,
+    pan_right: AtomicF32,
 }
 
 impl Default for AtomicF32 {
@@ -214,7 +263,9 @@ impl Default for AtomicF32 {
 
 impl VoiceCtl {
     /// Prepares the slot for a new source. Only called while no source uses it.
-    fn reset(&self, settings: PlaySettings) {
+    fn reset(&self, settings: PlaySettings, (pan_left, pan_right): (f32, f32)) {
+        self.pan_left.store(pan_left);
+        self.pan_right.store(pan_right);
         self.target_volume.store(settings.volume);
         self.fade_secs.store(settings.fade_in.unwrap_or_default().as_secs_f32());
         self.stop_after_fade.store(false, Ordering::Relaxed);
@@ -246,6 +297,14 @@ struct VoiceSource {
     step: f32,
     ramp_left: u32,
     stop_after_fade: bool,
+    /// Outputs stereo: mono mix × per-channel gains.
+    spatial: bool,
+    pan: [f32; 2],
+    pan_target: [f32; 2],
+    pan_step: [f32; 2],
+    pan_ramp_left: u32,
+    /// Right sample of the current spatial frame, returned by the next call.
+    pending_right: Option<Sample>,
 }
 
 impl VoiceSource {
@@ -257,6 +316,7 @@ impl VoiceSource {
         };
         let rate = (sound.sample_rate.get() as f32 * speed).round() as u32;
         let generation = controls.voices[slot].generation.load(Ordering::Acquire);
+        let pan = [controls.voices[slot].pan_left.load(), controls.voices[slot].pan_right.load()];
         let mut source = Self {
             sample_rate: NonZero::new(rate).unwrap_or(sound.sample_rate),
             sound,
@@ -270,6 +330,12 @@ impl VoiceSource {
             step: 0.0,
             ramp_left: 0,
             stop_after_fade: false,
+            spatial: settings.spatial.is_some(),
+            pan,
+            pan_target: pan,
+            pan_step: [0.0; 2],
+            pan_ramp_left: 0,
+            pending_right: None,
         };
         source.start_ramp();
         source
@@ -284,8 +350,10 @@ impl VoiceSource {
         let ctl = &self.controls.voices[self.slot];
         self.target = ctl.target_volume.load();
         self.stop_after_fade = ctl.stop_after_fade.load(Ordering::Relaxed);
-        let samples_per_sec = self.sample_rate.get() as f32 * self.sound.channels.get() as f32;
-        let ramp = (ctl.fade_secs.load() * samples_per_sec).max(0.0) as u32;
+        // Volume advances once per sample, or once per frame for spatial voices.
+        let steps_per_frame = if self.spatial { 1 } else { self.sound.channels.get() };
+        let steps_per_sec = self.sample_rate.get() as f32 * steps_per_frame as f32;
+        let ramp = (ctl.fade_secs.load() * steps_per_sec).max(0.0) as u32;
         if ramp == 0 {
             self.gain = self.target;
             self.ramp_left = 0;
@@ -294,12 +362,64 @@ impl VoiceSource {
             self.ramp_left = ramp;
         }
     }
+
+    fn advance_volume(&mut self) {
+        if self.ramp_left > 0 {
+            self.ramp_left -= 1;
+            self.gain = if self.ramp_left == 0 { self.target } else { self.gain + self.step };
+        }
+    }
+
+    /// Moves the pan gains toward the slot's targets, restarting the ramp when they changed.
+    fn advance_pan(&mut self) {
+        let ctl = &self.controls.voices[self.slot];
+        let target = [ctl.pan_left.load(), ctl.pan_right.load()];
+        if target != self.pan_target {
+            let frames = (self.sample_rate.get() as f32 * PAN_SMOOTHING_SECS).max(1.0) as u32;
+            self.pan_target = target;
+            self.pan_step = [
+                (target[0] - self.pan[0]) / frames as f32,
+                (target[1] - self.pan[1]) / frames as f32,
+            ];
+            self.pan_ramp_left = frames;
+        }
+        if self.pan_ramp_left > 0 {
+            self.pan_ramp_left -= 1;
+            self.pan = if self.pan_ramp_left == 0 {
+                self.pan_target
+            } else {
+                [self.pan[0] + self.pan_step[0], self.pan[1] + self.pan_step[1]]
+            };
+        }
+    }
+
+    /// The next stereo frame of a spatial voice: the sound mixed to mono, then panned.
+    fn next_spatial_frame(&mut self) -> Option<Sample> {
+        let channels = self.sound.channels.get() as usize;
+        if self.position + channels > self.sound.samples.len() {
+            if !self.looped || self.sound.samples.len() < channels {
+                return None;
+            }
+            self.position = 0;
+        }
+        let frame = &self.sound.samples[self.position..self.position + channels];
+        let mono = frame.iter().sum::<Sample>() / channels as Sample;
+        self.position += channels;
+        self.advance_volume();
+        self.advance_pan();
+        let gain = self.gain * self.controls.master.load();
+        self.pending_right = Some(mono * (gain * self.pan[1]) as Sample);
+        Some(mono * (gain * self.pan[0]) as Sample)
+    }
 }
 
 impl Iterator for VoiceSource {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Sample> {
+        if let Some(right) = self.pending_right.take() {
+            return Some(right);
+        }
         let ctl = self.ctl();
         if ctl.stopped.load(Ordering::Relaxed) {
             return None;
@@ -316,6 +436,9 @@ impl Iterator for VoiceSource {
         if paused {
             return Some(0.0);
         }
+        if self.spatial {
+            return self.next_spatial_frame();
+        }
         if self.position >= self.sound.samples.len() {
             if !self.looped || self.sound.samples.is_empty() {
                 return None;
@@ -324,10 +447,7 @@ impl Iterator for VoiceSource {
         }
         let sample = self.sound.samples[self.position];
         self.position += 1;
-        if self.ramp_left > 0 {
-            self.ramp_left -= 1;
-            self.gain = if self.ramp_left == 0 { self.target } else { self.gain + self.step };
-        }
+        self.advance_volume();
         Some(sample * (self.gain * self.controls.master.load()) as Sample)
     }
 }
@@ -338,7 +458,11 @@ impl Source for VoiceSource {
     }
 
     fn channels(&self) -> ChannelCount {
-        self.sound.channels
+        if self.spatial {
+            NonZero::new(2).unwrap()
+        } else {
+            self.sound.channels
+        }
     }
 
     fn sample_rate(&self) -> SampleRate {
@@ -360,6 +484,7 @@ impl Drop for VoiceSource {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use cgmath::Vector3;
 
     pub(in crate::audio) fn sound(samples: Vec<Sample>, channels: u16, rate: u32) -> Sound {
         Sound {
@@ -372,8 +497,8 @@ pub(super) mod tests {
     /// A source for slot 0 that is not added to the mixer, so tests pull its samples.
     fn source(sound: Sound, settings: PlaySettings) -> (VoiceSource, Output, Voice) {
         let (output, _mix) = Output::detached();
-        let source = output.source(0, &sound, settings);
-        (source, output, Voice { slot: 0 })
+        let source = output.source(0, &sound, settings, &ListenerPose::default());
+        (source, output, Voice { slot: 0, emitter: settings.spatial })
     }
 
     /// 16-bit PCM mono wav with the given samples.
@@ -477,7 +602,8 @@ pub(super) mod tests {
         drop(source);
         assert!(output.is_finished(&voice));
 
-        let mut source = output.source(0, &sound(vec![1.0], 1, 10), PlaySettings::default());
+        let mut source =
+            output.source(0, &sound(vec![1.0], 1, 10), PlaySettings::default(), &ListenerPose::default());
         assert!(!output.is_finished(&voice));
         assert_eq!(source.next(), Some(1.0), "no pause or volume left over from the old voice");
     }
@@ -487,5 +613,80 @@ pub(super) mod tests {
         let settings = PlaySettings { speed: 2.0, ..Default::default() };
         let (source, _output, _voice) = source(sound(vec![0.0], 1, 22050), settings);
         assert_eq!(source.sample_rate().get(), 44100);
+    }
+
+    fn spatial_at(x: f32) -> PlaySettings {
+        PlaySettings { spatial: Some(Emitter::at((x, 0.0, 0.0))), ..Default::default() }
+    }
+
+    fn close(a: Sample, b: Sample) {
+        assert!((a - b).abs() < 1e-4, "{a} != {b}");
+    }
+
+    #[test]
+    fn spatial_voice_pans_a_mono_sound_into_stereo() {
+        // The default listener looks down -Z, so +X is to the right.
+        let (mut source, _output, _voice) = source(sound(vec![1.0, 1.0], 1, 10), spatial_at(1.0));
+        assert_eq!(source.channels().get(), 2);
+        let frames: Vec<_> = source.by_ref().take(4).collect();
+        close(frames[0], 0.0);
+        close(frames[1], 1.0);
+        close(frames[2], 0.0);
+        close(frames[3], 1.0);
+        assert_eq!(source.next(), None);
+    }
+
+    #[test]
+    fn spatial_voice_mixes_stereo_down_to_mono() {
+        let (source, _output, _voice) = source(sound(vec![1.0, 0.0, 0.5, 0.5], 2, 10), spatial_at(1.0));
+        let out: Vec<_> = source.collect();
+        assert_eq!(out.len(), 4, "two stereo frames stay two frames");
+        close(out[1], 0.5);
+        close(out[3], 0.5);
+    }
+
+    #[test]
+    fn moving_the_emitter_ramps_the_pan_instead_of_jumping() {
+        let settings = PlaySettings { looped: true, ..spatial_at(1.0) };
+        let (mut source, output, mut voice) = source(sound(vec![1.0], 1, 1000), settings);
+        close(source.next().unwrap(), 0.0);
+        close(source.next().unwrap(), 1.0);
+        output.set_position(&mut voice, Point3::new(-1.0, 0.0, 0.0), &ListenerPose::default());
+        let first_left = source.next().unwrap();
+        let _ = source.next();
+        assert!(first_left > 0.0 && first_left < 0.5, "starts moving: {first_left}");
+        // 10 ms at 1000 Hz: settled after 10 frames.
+        let frames: Vec<_> = source.by_ref().take(20).collect();
+        close(frames[18], 1.0);
+        close(frames[19], 0.0);
+    }
+
+    #[test]
+    fn listener_changes_reach_spatial_voices_only() {
+        let (output, _mix) = Output::detached_with(2);
+        let pose = ListenerPose::default();
+        let spatial = output.play(0, &sound(vec![1.0], 1, 10), spatial_at(1.0), &pose).unwrap();
+        let flat = output.play(1, &sound(vec![1.0], 1, 10), PlaySettings::default(), &pose).unwrap();
+        let behind = ListenerPose { forward: Vector3::unit_z(), ..pose };
+        output.respatialize(&spatial, &behind);
+        output.respatialize(&flat, &behind);
+        // Facing +Z, the emitter at +X is on the left.
+        close(output.controls.voices[0].pan_left.load(), 1.0);
+        close(output.controls.voices[0].pan_right.load(), 0.0);
+        assert_eq!(output.controls.voices[1].pan_left.load(), 1.0, "flat voices are untouched");
+    }
+
+    #[test]
+    fn pausing_a_spatial_voice_keeps_left_and_right_aligned() {
+        let settings = PlaySettings { looped: true, ..spatial_at(1.0) };
+        let (mut source, output, mut voice) = source(sound(vec![1.0], 1, 10), settings);
+        close(source.next().unwrap(), 0.0);
+        output.pause(&mut voice);
+        close(source.next().unwrap(), 1.0); // the frame's right sample still comes out
+        assert_eq!(source.next(), Some(0.0));
+        assert_eq!(source.next(), Some(0.0));
+        output.resume(&mut voice);
+        close(source.next().unwrap(), 0.0);
+        close(source.next().unwrap(), 1.0);
     }
 }

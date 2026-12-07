@@ -41,7 +41,7 @@ You may want to use this engine if:
 - [x] Audio (feature `audio`)
   - [x] wav, ogg, mp3, flac
   - [x] Volume, fades, looping, pause
-  - [ ] Spatial audio
+  - [x] Spatial audio
 - [x] Shading
   - [x] Blinn-Phong
   - [x] Normal Map support
@@ -80,6 +80,26 @@ ctx.audio.is_finished(MUSIC) // queries work from every hook
 ```
 
 Starting a sound with an id that is still playing replaces it.
+
+Spatial sounds get an `Emitter`: they get quieter with distance and pan relative to the listener, which follows the camera by default:
+
+```rust
+use flow_ngin::audio::{Emitter, Listener};
+
+const FIRE: SoundId = SoundId(10);
+
+Out::Audio(AudioCmd::Play {
+    path: "campfire.ogg".into(),
+    id: Some(FIRE),
+    settings: PlaySettings { looped: true, spatial: Some(Emitter::at((4.0, 0.0, -2.0))), ..Default::default() },
+})
+Out::Audio(AudioCmd::SetPosition { id: FIRE, position: (5.0, 0.0, -2.0).into() }) // e.g. every frame for moving sources
+Out::Audio(AudioCmd::SetListener(Listener::Fixed { position, forward, up }))       // e.g. at a third-person player
+```
+
+Native and web use the same distance models (`Inverse` by default, `Linear`, `Exponential`) and equal-power panning.
+`PanningModel::Hrtf` is available on the web only.
+
 To load sounds up front (behind the loading screen), request them like any other asset with `Out::Load`/`Out::LoadBatch`.
 `on_load` receives an `AssetSource::Sound`, and later `Play` commands with that path start instantly.
 

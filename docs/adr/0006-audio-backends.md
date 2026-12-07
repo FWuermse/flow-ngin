@@ -52,4 +52,4 @@ The third option, behind the opt-in `audio` feature (`src/audio/mod.rs`):
 - Two backends must be kept behaviourally in sync. Unit tests cover only the native side and the shared cache/handle logic.
 - Speed is fixed per sound on native, because `VoiceSource` reports it as a sample-rate change.
 - Custom DSP is out of scope. If it is needed, an AudioWorklet node (web) and a `Source` adapter (native) can be inserted before the master gain without changing the public API.
-- Spatial audio is not implemented yet. `PannerNode` (web) and a channel-panning `Source` (native) would fit into the same structure.
+- Spatial audio is covered by ADR-0007.

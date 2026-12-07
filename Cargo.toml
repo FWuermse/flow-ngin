@@ -33,6 +33,11 @@ audio = [
     "web-sys/GainNode",
     "web-sys/AudioDestinationNode",
     "web-sys/EventTarget",
+    "web-sys/PannerNode",
+    "web-sys/DistanceModelType",
+    "web-sys/PanningModelType",
+    "web-sys/AudioListener",
+    "web-sys/ChannelCountMode",
 ]
 # Skip and log instanced draws whose instance count exceeds their buffer instead of letting wgpu panic.
 validate-draws = []

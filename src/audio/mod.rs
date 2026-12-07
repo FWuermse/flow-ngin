@@ -31,6 +31,19 @@
 //! [`Audio`] keeps every sound in a table of at most [`MAX_VOICES`] slots.
 //! Starting a sound with an id that is still in use stops the previous one.
 //!
+//! Spatial sounds get an [`Emitter`] in their settings: they get quieter with
+//! distance and pan relative to the [`Listener`], which follows the camera
+//! unless set with `AudioCmd::SetListener`:
+//!
+//! ```ignore
+//! Out::Audio(AudioCmd::Play {
+//!     path: "campfire.ogg".into(),
+//!     id: Some(FIRE),
+//!     settings: PlaySettings { looped: true, spatial: Some(Emitter::at((4.0, 0.0, -2.0))), ..Default::default() },
+//! })
+//! Out::Audio(AudioCmd::SetPosition { id: FIRE, position: (5.0, 0.0, -2.0).into() })
+//! ```
+//!
 //! Backends: native playback uses rodio's mixer and decoder; the web backend
 //! uses the browser's Web Audio nodes (`decodeAudioData`, `GainNode`, …), so
 //! mixing and fades run on the browser's audio thread. Browsers keep audio
@@ -39,6 +52,8 @@
 
 use std::collections::HashMap;
 use std::time::Duration;
+
+use cgmath::{Point3, Vector3};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -50,7 +65,11 @@ mod web;
 #[cfg(target_arch = "wasm32")]
 use web as backend;
 
+mod spatial;
+
 pub use backend::{Decoder, Sound};
+pub use spatial::{DistanceModel, Emitter, Listener, PanningModel};
+use spatial::ListenerPose;
 
 /// Maximum number of sounds playing (or waiting for their file) at once.
 /// Further sounds are dropped with a warning until one ends.
@@ -69,6 +88,8 @@ pub struct PlaySettings {
     pub speed: f32,
     pub looped: bool,
     pub fade_in: Option<Duration>,
+    /// Plays the sound at a position in the world.
+    pub spatial: Option<Emitter>,
 }
 
 impl Default for PlaySettings {
@@ -78,6 +99,7 @@ impl Default for PlaySettings {
             speed: 1.0,
             looped: false,
             fade_in: None,
+            spatial: None,
         }
     }
 }
@@ -116,6 +138,10 @@ pub enum AudioCmd {
     Resume(SoundId),
     StopAll,
     SetMasterVolume(f32),
+    /// Moves a spatial sound
+    SetPosition { id: SoundId, position: Point3<f32> },
+    /// Where spatial sounds are heard from (camera pos by default).
+    SetListener(Listener),
 }
 
 impl AudioCmd {
@@ -138,6 +164,8 @@ pub struct Audio {
     voices: Option<Voices>,
     cache: HashMap<String, CacheEntry>,
     master_volume: f32,
+    listener: Listener,
+    pose: ListenerPose,
 }
 
 enum CacheEntry {
@@ -163,6 +191,8 @@ impl Audio {
             }),
             cache: HashMap::new(),
             master_volume: 1.0,
+            listener: Listener::default(),
+            pose: ListenerPose::default(),
         }
     }
 
@@ -186,6 +216,10 @@ impl Audio {
         self.master_volume
     }
 
+    pub fn listener(&self) -> Listener {
+        self.listener
+    }
+
     /// Decodes sound files for custom loaders.
     pub fn decoder(&self) -> Decoder {
         backend::decoder(self.voices.as_ref().map(|voices| &voices.output))
@@ -194,13 +228,14 @@ impl Audio {
     /// Applies `cmd`. Returns the path the engine has to load, if any.
     pub(crate) fn apply(&mut self, cmd: AudioCmd) -> Option<String> {
         let voices = self.voices.as_mut()?;
+        let pose = self.pose;
         match cmd {
             AudioCmd::Play { path, id, settings } => {
                 if let Some(id) = id {
                     voices.stop(id);
                 }
                 match self.cache.get_mut(&path) {
-                    Some(CacheEntry::Ready(sound)) => voices.start(sound, id, settings),
+                    Some(CacheEntry::Ready(sound)) => voices.start(sound, id, settings, &pose),
                     Some(CacheEntry::Failed) => {}
                     Some(CacheEntry::Loading(waiting)) => waiting.extend(voices.reserve(id, settings)),
                     None => {
@@ -214,7 +249,7 @@ impl Audio {
                 if let Some(id) = id {
                     voices.stop(id);
                 }
-                voices.start(&sound, id, settings);
+                voices.start(&sound, id, settings, &pose);
             }
             AudioCmd::Preload(path) => {
                 if !self.cache.contains_key(&path) {
@@ -248,8 +283,40 @@ impl Audio {
                 self.master_volume = volume;
                 voices.output.set_master_volume(volume);
             }
+            AudioCmd::SetPosition { id, position } if spatial::is_finite(position) => {
+                voices.command(id, |output, state| match state {
+                    SlotState::Pending { settings, .. } => {
+                        if let Some(emitter) = &mut settings.spatial {
+                            emitter.position = position;
+                        }
+                    }
+                    SlotState::Playing(voice) => output.set_position(voice, position, &pose),
+                    SlotState::Free => {}
+                })
+            }
+            AudioCmd::SetPosition { .. } => {}
+            AudioCmd::SetListener(listener) => {
+                self.listener = listener;
+                if let Listener::Fixed { position, forward, up } = listener {
+                    self.pose = ListenerPose { position, forward, up };
+                    voices.set_listener(&self.pose);
+                }
+            }
         }
         None
+    }
+
+    /// Moves the listener with the camera, unless a fixed listener is set.
+    /// Called by the engine every frame.
+    pub(crate) fn follow_camera(&mut self, position: Point3<f32>, forward: Vector3<f32>, up: Vector3<f32>) {
+        let pose = ListenerPose { position, forward, up };
+        if self.listener != Listener::Camera || pose == self.pose {
+            return;
+        }
+        self.pose = pose;
+        if let Some(voices) = &mut self.voices {
+            voices.set_listener(&pose);
+        }
     }
 
     /// Puts a sound loaded through the asset pipeline into the path cache and
@@ -268,7 +335,7 @@ impl Audio {
         };
         let previous = self.cache.insert(path.to_owned(), entry);
         if let (Some(voices), Some(CacheEntry::Loading(waiting))) = (&mut self.voices, previous) {
-            voices.start_waiting(waiting, sound.as_ref());
+            voices.start_waiting(waiting, sound.as_ref(), &self.pose);
         }
     }
 }
@@ -367,9 +434,9 @@ impl Voices {
         }
     }
 
-    fn start(&mut self, sound: &Sound, id: Option<SoundId>, settings: PlaySettings) {
+    fn start(&mut self, sound: &Sound, id: Option<SoundId>, settings: PlaySettings, pose: &ListenerPose) {
         let Some(index) = self.allocate() else { return };
-        if let Some(voice) = self.output.play(index, sound, settings) {
+        if let Some(voice) = self.output.play(index, sound, settings, pose) {
             let slot = &mut self.slots[index];
             slot.id = id;
             slot.state = SlotState::Playing(voice);
@@ -385,14 +452,14 @@ impl Voices {
     }
 
     /// Starts the reserved slots once their file is loaded, or frees them when it failed.
-    fn start_waiting(&mut self, waiting: Vec<SlotRef>, sound: Option<&Sound>) {
+    fn start_waiting(&mut self, waiting: Vec<SlotRef>, sound: Option<&Sound>, pose: &ListenerPose) {
         for SlotRef { index, generation } in waiting {
             let slot = &mut self.slots[index];
             let SlotState::Pending { settings, paused } = slot.state else { continue };
             if slot.generation != generation {
                 continue;
             }
-            match sound.and_then(|sound| self.output.play(index, sound, settings)) {
+            match sound.and_then(|sound| self.output.play(index, sound, settings, pose)) {
                 Some(mut voice) => {
                     if paused {
                         self.output.pause(&mut voice);
@@ -400,6 +467,16 @@ impl Voices {
                     slot.state = SlotState::Playing(voice);
                 }
                 None => slot.free(),
+            }
+        }
+    }
+
+    /// Moves the listener and updates every playing spatial sound.
+    fn set_listener(&mut self, pose: &ListenerPose) {
+        self.output.set_listener(pose);
+        for slot in &self.slots {
+            if let SlotState::Playing(voice) = &slot.state {
+                self.output.respatialize(voice, pose);
             }
         }
     }
@@ -577,5 +654,75 @@ mod tests {
         audio.apply(play_sound(A, false));
         assert_eq!(mix.next(), Some(0.5));
         assert_eq!(audio.master_volume(), 0.5);
+    }
+
+    fn stereo_audio() -> (Audio, rodio::mixer::MixerSource) {
+        let (output, mix) = native::Output::detached_with(2);
+        (Audio::with_output(Some(output)), mix)
+    }
+
+    fn spatial(x: f32) -> PlaySettings {
+        PlaySettings { looped: true, spatial: Some(Emitter::at((x, 0.0, 0.0))), ..Default::default() }
+    }
+
+    fn frame(mix: &mut rodio::mixer::MixerSource) -> (f32, f32) {
+        (mix.next().unwrap(), mix.next().unwrap())
+    }
+
+    fn close((l, r): (f32, f32), (el, er): (f32, f32)) {
+        assert!((l - el).abs() < 1e-4 && (r - er).abs() < 1e-4, "({l}, {r}) != ({el}, {er})");
+    }
+
+    fn facing(forward: Vector3<f32>) -> AudioCmd {
+        AudioCmd::SetListener(Listener::Fixed {
+            position: Point3::new(0.0, 0.0, 0.0),
+            forward,
+            up: Vector3::unit_y(),
+        })
+    }
+
+    #[test]
+    fn spatial_sounds_pan_relative_to_the_listener() {
+        let (mut audio, mut mix) = stereo_audio();
+        // The default listener looks down -Z: +X is on the right.
+        audio.apply(AudioCmd::PlaySound { sound: sound(vec![1.0], 1, 10), id: Some(A), settings: spatial(1.0) });
+        close(frame(&mut mix), (0.0, 1.0));
+        audio.apply(facing(Vector3::unit_z()));
+        close(frame(&mut mix), (1.0, 0.0));
+        assert!(matches!(audio.listener(), Listener::Fixed { .. }));
+    }
+
+    #[test]
+    fn follow_camera_is_ignored_while_the_listener_is_fixed() {
+        let (mut audio, mut mix) = stereo_audio();
+        audio.apply(AudioCmd::PlaySound { sound: sound(vec![1.0], 1, 10), id: Some(A), settings: spatial(1.0) });
+        audio.apply(facing(Vector3::unit_z()));
+        audio.follow_camera(Point3::new(0.0, 0.0, 0.0), -Vector3::unit_z(), Vector3::unit_y());
+        close(frame(&mut mix), (1.0, 0.0));
+        audio.apply(AudioCmd::SetListener(Listener::Camera));
+        audio.follow_camera(Point3::new(0.0, 0.0, 0.0), -Vector3::unit_z(), Vector3::unit_y());
+        close(frame(&mut mix), (0.0, 1.0));
+    }
+
+    #[test]
+    fn positions_set_while_loading_apply_when_the_sound_starts() {
+        let (mut audio, mut mix) = stereo_audio();
+        audio.apply(AudioCmd::Play { path: "late.wav".into(), id: Some(A), settings: spatial(1.0) });
+        audio.apply(AudioCmd::SetPosition { id: A, position: Point3::new(-1.0, 0.0, 0.0) });
+        audio.finish_load("late.wav", Some(sound(vec![1.0], 1, 10)));
+        close(frame(&mut mix), (1.0, 0.0));
+    }
+
+    #[test]
+    fn set_position_ignores_unpositioned_unknown_and_invalid_targets() {
+        let (mut audio, mut mix) = stereo_audio();
+        let flat = PlaySettings { looped: true, ..Default::default() };
+        audio.apply(AudioCmd::PlaySound { sound: sound(vec![1.0], 1, 10), id: Some(A), settings: flat });
+        audio.apply(AudioCmd::PlaySound { sound: sound(vec![1.0], 1, 10), id: Some(B), settings: spatial(1.0) });
+        let before = frame(&mut mix);
+        audio.apply(AudioCmd::SetPosition { id: A, position: Point3::new(-5.0, 0.0, 0.0) });
+        audio.apply(AudioCmd::SetPosition { id: SoundId(99), position: Point3::new(-5.0, 0.0, 0.0) });
+        audio.apply(AudioCmd::SetPosition { id: B, position: Point3::new(f32::NAN, 0.0, 0.0) });
+        assert_eq!(frame(&mut mix), before);
     }
 }
