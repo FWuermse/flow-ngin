@@ -168,12 +168,16 @@ impl Context {
 
         let instance_descriptor = wgpu::InstanceDescriptor {
             #[cfg(not(target_arch = "wasm32"))]
-            backends: wgpu::Backends::PRIMARY,
+            backends: wgpu::Backends::PRIMARY.with_env(),
             #[cfg(target_arch = "wasm32")]
             backends: wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
             flags: wgpu::InstanceFlags::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             backend_options: wgpu::BackendOptions::default(),
+            // Only read by the GL backend, which needs it to create surfaces on Wayland.
+            #[cfg(not(target_arch = "wasm32"))]
+            display: Some(Box::new(window.clone())),
+            #[cfg(target_arch = "wasm32")]
             display: None,
         };
         #[cfg(not(target_arch = "wasm32"))]

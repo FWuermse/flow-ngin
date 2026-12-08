@@ -376,7 +376,11 @@ impl<'a, State: Default> AppState<State> {
             sample_count,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: if sample_count > 1 {
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+            } else {
+                wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT
+            },
             view_formats: &[],
         })
     }
@@ -531,6 +535,7 @@ impl<'a, State: Default> AppState<State> {
             let mut trans: Vec<(Instanced, TransparencyUniform)> = Vec::new();
             let mut guis: Vec<Flat> = Vec::new();
             let mut terrain: Vec<Geometry> = Vec::new();
+            let mut opaque_customs = Vec::new();
             let mut customs = Vec::new();
             graphics_flows.iter_mut().for_each(|flow| {
                 let render = flow.on_render();
@@ -541,6 +546,7 @@ impl<'a, State: Default> AppState<State> {
                     &mut trans,
                     &mut guis,
                     &mut terrain,
+                    &mut opaque_customs,
                     &mut customs,
                 );
             });
@@ -578,6 +584,12 @@ impl<'a, State: Default> AppState<State> {
                 render_pass.set_vertex_buffer(0, button.vertex.slice(..));
                 render_pass.set_index_buffer(button.index.slice(..), wgpu::IndexFormat::Uint16);
                 render_pass.draw_indexed(0..button.amount as u32, 0, 0..1);
+            }
+
+            // Custom draws that belong to the opaque phase (they write depth), so the
+            // transparent objects below blend over them.
+            for custom in opaque_customs {
+                custom(&self.ctx, &mut render_pass);
             }
 
             render_pass.set_pipeline(&self.ctx.pipelines.transparent);

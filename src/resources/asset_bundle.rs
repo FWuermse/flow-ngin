@@ -145,7 +145,7 @@ fn load_obj_files(
     let mut gpu_materials = Vec::new();
     for mat in materials? {
         let base = material_base.get(&mat.name).map_or(entry, String::as_str);
-        let diffuse = match mat.diffuse_texture.as_deref().filter(|s| !s.is_empty()) {
+        let diffuse = match mat.diffuse_texture.as_deref().map(super::mtl_texture_path).filter(|s| !s.is_empty()) {
             Some(uri) => {
                 Texture::from_bytes(device, queue, &bytes(files, base, uri)?, uri, None, false)?
             }
@@ -154,7 +154,7 @@ fn load_obj_files(
                 Texture::from_linear_color([r, g, b, 1.0], device, queue)
             }
         };
-        let normal = match mat.normal_texture.as_deref().filter(|s| !s.is_empty()) {
+        let normal = match mat.normal_texture.as_deref().map(super::mtl_texture_path).filter(|s| !s.is_empty()) {
             Some(uri) => {
                 Texture::from_bytes(device, queue, &bytes(files, base, uri)?, uri, None, true)?
             }

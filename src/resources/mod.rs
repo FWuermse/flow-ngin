@@ -402,6 +402,30 @@ pub(crate) fn obj_material_index(material_id: Option<usize>, material_count: usi
     }
 }
 
+/// File path of an MTL texture statement's value, without its options.
+pub(crate) fn mtl_texture_path(spec: &str) -> &str {
+    let mut rest = spec.trim();
+    loop {
+        let (option, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        // Options and how many arguments they take; the variadic ones take up to that many numbers
+        let (args, variadic) = match option {
+            "-blendu" | "-blendv" | "-boost" | "-bm" | "-cc" | "-clamp" | "-imfchan" | "-texres"
+            | "-type" => (1, false),
+            "-mm" => (2, true),
+            "-o" | "-s" | "-t" => (3, true),
+            _ => return rest,
+        };
+        rest = after.trim_start();
+        for _ in 0..args {
+            let (arg, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            if arg.is_empty() || (variadic && arg.parse::<f32>().is_err()) {
+                break;
+            }
+            rest = after.trim_start();
+        }
+    }
+}
+
 fn default_material(device: &wgpu::Device, queue: &wgpu::Queue) -> anyhow::Result<model::Material> {
     diffuse_material(device, queue, "Default", Texture::from_color([210, 210, 210, 255], device, queue))
 }
