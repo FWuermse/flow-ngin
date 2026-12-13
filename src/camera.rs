@@ -107,14 +107,25 @@ impl Camera {
     }
 
     pub fn calc_matrix(&self) -> Matrix4<f32> {
+        Matrix4::look_to_rh(self.position, self.forward(), Vector3::unit_y())
+    }
+
+    /// Unit vector the camera looks along.
+    pub fn forward(&self) -> Vector3<f32> {
         let (sin_pitch, cos_pitch) = self.pitch.0.sin_cos();
         let (sin_yaw, cos_yaw) = self.yaw.0.sin_cos();
+        Vector3::new(cos_pitch * cos_yaw, sin_pitch, cos_pitch * sin_yaw).normalize()
+    }
 
-        Matrix4::look_to_rh(
-            self.position,
-            Vector3::new(cos_pitch * cos_yaw, sin_pitch, cos_pitch * sin_yaw).normalize(),
-            Vector3::unit_y(),
-        )
+    /// Unit vector pointing up from the camera's view, perpendicular to [`Camera::forward`].
+    /// World up when looking straight up or down.
+    pub fn up(&self) -> Vector3<f32> {
+        let forward = self.forward();
+        let right = forward.cross(Vector3::unit_y());
+        if right.magnitude2() < 1e-12 {
+            return Vector3::unit_y();
+        }
+        right.normalize().cross(forward)
     }
 
     /**
@@ -472,6 +483,28 @@ mod kani_proofs {
 mod tests {
     use super::*;
     use cgmath::{Deg, InnerSpace, Rad, SquareMatrix, assert_relative_eq};
+
+    // --- forward / up ---
+
+    #[test]
+    fn forward_and_up_form_a_right_handed_view() {
+        let camera = Camera::new((0.0, 0.0, 0.0), Deg(-90.0), Deg(0.0));
+        assert_relative_eq!(camera.forward(), -Vector3::unit_z(), epsilon = 1e-6);
+        assert_relative_eq!(camera.up(), Vector3::unit_y(), epsilon = 1e-6);
+
+        let tilted = Camera::new((0.0, 0.0, 0.0), Deg(30.0), Deg(-40.0));
+        let (f, u) = (tilted.forward(), tilted.up());
+        assert_relative_eq!(f.magnitude(), 1.0, epsilon = 1e-6);
+        assert_relative_eq!(u.magnitude(), 1.0, epsilon = 1e-6);
+        assert_relative_eq!(f.dot(u), 0.0, epsilon = 1e-6);
+        assert!(u.y > 0.0, "up stays above the horizon");
+    }
+
+    #[test]
+    fn up_falls_back_to_world_up_when_looking_straight_down() {
+        let camera = Camera::new((0.0, 0.0, 0.0), Deg(0.0), Deg(-90.0));
+        assert_eq!(camera.up(), Vector3::unit_y());
+    }
 
     // --- screen_to_ndc ---
 

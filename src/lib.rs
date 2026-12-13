@@ -7,6 +7,7 @@
 //! surface suitable for embedding in native applications or the web.
 //!
 //! High-level modules
+//! - `audio`: sound playback (feature `audio`)
 //! - `camera`: camera types, controller and uniforms for view/projection
 //! - `context`: central GPU and window context that owns device/queue/pipelines
 //! - `data_structures`: engine data models (meshes, instances, textures)
@@ -17,6 +18,8 @@
 //! - `render`: render composition for efficient pipeline reuse
 //!
 
+#[cfg(feature = "audio")]
+pub mod audio;
 pub mod camera;
 pub mod context;
 pub mod data_structures;

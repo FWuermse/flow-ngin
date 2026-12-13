@@ -101,11 +101,11 @@ impl GraphicsFlow<State, Event> for GraphicsElement {
         Out::Empty
     }
 
-    fn on_custom_events(&mut self, _: &Context, state: &mut State, _: Event) -> Option<Event> {
+    fn on_custom_events(&mut self, _: &Context, state: &mut State, _: Event) -> Out<State, Event> {
         // we send the event in frame 3
         assert!(state.frame_counter() >= 3);
         assert!(state.update_invocations() >= 3);
-        None
+        Out::Empty
     }
 
     fn on_render<'pass>(&self) -> flow_ngin::render::Render<'_, 'pass> {

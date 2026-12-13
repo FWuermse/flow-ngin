@@ -58,6 +58,9 @@ pub enum AssetSource {
     Model(model::Model),
     Scene(Box<dyn SceneNode>),
     Bytes(Vec<u8>),
+    /// A decoded sound (wav, ogg, mp3, flac), playable with `ctx.audio.play_sound`.
+    #[cfg(feature = "audio")]
+    Sound(crate::audio::Sound),
 }
 
 /// A failed asset request.
@@ -126,6 +129,11 @@ pub(crate) async fn load_asset(
         "gltf" | "glb" => load_model_gltf(pick_id, &path, &gpu.device, &gpu.queue)
             .await
             .map(|scene| AssetSource::Scene(scene)),
+        #[cfg(feature = "audio")]
+        "wav" | "ogg" | "mp3" | "flac" => match load_binary(&path).await {
+            Ok(bytes) => gpu.audio.decode(bytes).await.map(AssetSource::Sound),
+            Err(err) => Err(err),
+        },
         _ => load_binary(&path).await.map(AssetSource::Bytes),
     };
     match result {
@@ -391,6 +399,30 @@ pub(crate) fn obj_material_index(material_id: Option<usize>, material_count: usi
         Some(id) if id < material_count => id,
         None if material_count > 0 => 0,
         _ => material_count,
+    }
+}
+
+/// File path of an MTL texture statement's value, without its options.
+pub(crate) fn mtl_texture_path(spec: &str) -> &str {
+    let mut rest = spec.trim();
+    loop {
+        let (option, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        // Options and how many arguments they take; the variadic ones take up to that many numbers
+        let (args, variadic) = match option {
+            "-blendu" | "-blendv" | "-boost" | "-bm" | "-cc" | "-clamp" | "-imfchan" | "-texres"
+            | "-type" => (1, false),
+            "-mm" => (2, true),
+            "-o" | "-s" | "-t" => (3, true),
+            _ => return rest,
+        };
+        rest = after.trim_start();
+        for _ in 0..args {
+            let (arg, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            if arg.is_empty() || (variadic && arg.parse::<f32>().is_err()) {
+                break;
+            }
+            rest = after.trim_start();
+        }
     }
 }
 

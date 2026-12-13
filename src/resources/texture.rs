@@ -142,7 +142,7 @@ pub async fn load_textures(
     // We rather use a default normal map when none is passed instead of changing the pipeline
     let mut materials = Vec::new();
     for m in obj_materials? {
-        let diffuse_texture = match m.diffuse_texture.as_deref().filter(|s| !s.is_empty()) {
+        let diffuse_texture = match m.diffuse_texture.as_deref().map(super::mtl_texture_path).filter(|s| !s.is_empty()) {
             Some(m_diffuse_texture) => {
                 load_texture(m_diffuse_texture, false, device, queue, None).await?
             }
@@ -151,7 +151,7 @@ pub async fn load_textures(
                 texture::Texture::from_linear_color([r, g, b, 1.0], device, queue)
             }
         };
-        let normal_texture = match m.normal_texture.as_deref().filter(|s| !s.is_empty()) {
+        let normal_texture = match m.normal_texture.as_deref().map(super::mtl_texture_path).filter(|s| !s.is_empty()) {
             Some(m_normal_texture) => {
                 load_texture(m_normal_texture, true, device, queue, None).await?
             }

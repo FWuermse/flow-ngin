@@ -69,6 +69,8 @@ async fn loads_owned_assets_and_preserves_errors() {
     let gpu = || InitContext {
         device: device.clone(),
         queue: queue.clone(),
+        #[cfg(feature = "audio")]
+        audio: crate::audio::Decoder::default(),
     };
     let path = "cube.obj";
     let Asset { path: returned, pick_id, source } = load_asset(path.into(), PickId(1), gpu()).await.unwrap();
@@ -208,6 +210,8 @@ async fn loads_owned_assets_and_preserves_errors() {
                 assert!(renders.iter().all(|render| render.id == PickId(50 + index as u32)));
             }
             AssetSource::Bytes(bytes) => byte_assets.push(bytes),
+            #[cfg(feature = "audio")]
+            AssetSource::Sound(_) => unreachable!("no sound files requested"),
         }
     }
     assert_eq!(byte_assets.len(), 2);

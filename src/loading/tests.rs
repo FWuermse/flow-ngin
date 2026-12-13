@@ -14,11 +14,15 @@ async fn animation_renders_and_changes_with_time_with_and_without_msaa() {
     preparation_waits_for_constructors_and_async_init(crate::context::InitContext {
         device: device.clone(),
         queue: queue.clone(),
+        #[cfg(feature = "audio")]
+        audio: crate::audio::Decoder::default(),
     })
     .await;
     preparation_reports_panics(crate::context::InitContext {
         device: device.clone(),
         queue: queue.clone(),
+        #[cfg(feature = "audio")]
+        audio: crate::audio::Decoder::default(),
     })
     .await;
     for samples in [1, 4] {

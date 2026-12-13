@@ -159,6 +159,8 @@ pub struct Context {
     pub light_update: LightUpdate,
     pub pipelines: Pipelines,
     pub screen_size: ScreenSizeResources,
+    #[cfg(feature = "audio")]
+    pub audio: crate::audio::Audio,
 }
 impl Context {
     pub(crate) async fn new(window: Arc<Window>) -> Result<Self, anyhow::Error> {
@@ -166,12 +168,16 @@ impl Context {
 
         let instance_descriptor = wgpu::InstanceDescriptor {
             #[cfg(not(target_arch = "wasm32"))]
-            backends: wgpu::Backends::PRIMARY,
+            backends: wgpu::Backends::PRIMARY.with_env(),
             #[cfg(target_arch = "wasm32")]
             backends: wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
             flags: wgpu::InstanceFlags::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             backend_options: wgpu::BackendOptions::default(),
+            // Only read by the GL backend, which needs it to create surfaces on Wayland.
+            #[cfg(not(target_arch = "wasm32"))]
+            display: Some(Box::new(window.clone())),
+            #[cfg(target_arch = "wasm32")]
             display: None,
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -430,6 +436,8 @@ impl Context {
 
         Ok(Self {
             anti_aliasing,
+            #[cfg(feature = "audio")]
+            audio: crate::audio::Audio::new(),
             camera,
             clear_colour,
             config,
@@ -558,6 +566,9 @@ impl Context {
 pub struct InitContext {
     pub queue: wgpu::Queue,
     pub device: wgpu::Device,
+    /// Decodes sound files (`decoder.decode(bytes).await`).
+    #[cfg(feature = "audio")]
+    pub audio: crate::audio::Decoder,
 }
 impl From<&Context> for InitContext {
     fn from(ctx: &Context) -> Self {
@@ -565,6 +576,8 @@ impl From<&Context> for InitContext {
             // Queue and Device can be cloned as they're internally handled as Arc
             queue: ctx.queue.clone(),
             device: ctx.device.clone(),
+            #[cfg(feature = "audio")]
+            audio: ctx.audio.decoder(),
         }
     }
 }

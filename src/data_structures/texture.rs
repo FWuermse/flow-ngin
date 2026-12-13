@@ -59,6 +59,15 @@ impl Texture {
         texture.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
+    /// Usages of a depth attachment with `sample_count` samples.
+    pub fn depth_usage(sample_count: u32) -> wgpu::TextureUsages {
+        if sample_count > 1 {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+        } else {
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+        }
+    }
+
     pub fn create_depth_texture(device: &wgpu::Device, size: [u32; 2], label: &str, sample_count: u32) -> Self {
         let size = wgpu::Extent3d {
             width: size[0].max(1),
@@ -72,7 +81,7 @@ impl Texture {
             sample_count,
             dimension: wgpu::TextureDimension::D2,
             format: Self::DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: Self::depth_usage(sample_count),
             view_formats: &[Self::DEPTH_FORMAT],
         };
         let texture = device.create_texture(&desc);

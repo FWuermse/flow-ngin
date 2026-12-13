@@ -174,7 +174,11 @@ pub struct Geometry<'a> {
 /// - `GUI(Flat)` renders 2D elements (flat geometry)
 /// - `Terrain(Flat)` renders terrain mesh
 /// - `Composed(Vec<Render>)` recursively renders composition of multiple renders
-/// - `Custom(...)` invokes a user-defined closure for custom rendering
+/// - `Custom(...)` invokes a user-defined closure for custom rendering, after all built-in
+///   pipelines (opaque, terrain, transparent and GUI)
+/// - `CustomOpaque(...)` invokes a user-defined closure right after the opaque and terrain
+///   draws, before transparent objects and the GUI. Use it for custom pipelines that write
+///   depth (procedural geometry, terrain, sky) so transparent objects blend over them
 /// - `Clipped(rect, render)` restricts the GUI and custom draws of `render` to `rect` (nested
 ///   clips aren't intersected
 ///
@@ -192,9 +196,13 @@ where
     GUI(Flat<'a>),
     Terrain(Geometry<'a>),
     Composed(Vec<Render<'a, 'pass>>),
-    Custom(Box<dyn 'a + FnOnce(&Context, &mut wgpu::RenderPass<'pass>) -> ()>),
+    Custom(CustomDraw<'a, 'pass>),
+    CustomOpaque(CustomDraw<'a, 'pass>),
     Clipped(ClipRect, Box<Render<'a, 'pass>>),
 }
+
+/// A user-defined draw step recorded into the engine's main render pass.
+pub type CustomDraw<'a, 'pass> = Box<dyn 'a + FnOnce(&Context, &mut wgpu::RenderPass<'pass>) -> ()>;
 
 /// Screen-space rectangle in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,7 +279,7 @@ impl<'a, 'pass> Render<'a, 'pass> {
                 .into_iter()
                 .for_each(|render| render.map_ids(flow_id, map)),
             Render::Clipped(_, render) => render.map_ids(flow_id, map),
-            Render::None | Render::Custom(_) => (),
+            Render::None | Render::Custom(_) | Render::CustomOpaque(_) => (),
         }
     }
 
@@ -283,7 +291,8 @@ impl<'a, 'pass> Render<'a, 'pass> {
         trans: &mut Vec<(Instanced<'a>, TransparencyUniform)>,
         guis: &mut Vec<Flat<'a>>,
         terrain: &mut Vec<Geometry<'a>>,
-        customs: &mut Vec<Box<dyn 'a + FnOnce(&Context, &mut wgpu::RenderPass<'pass>) -> ()>>,
+        opaque_customs: &mut Vec<CustomDraw<'a, 'pass>>,
+        customs: &mut Vec<CustomDraw<'a, 'pass>>,
     ) {
         match self {
             Render::Default(instanced) => {
@@ -299,13 +308,24 @@ impl<'a, 'pass> Render<'a, 'pass> {
             Render::Composed(renders) => renders
                 .into_iter()
                 .map(|render| {
-                    render.set_pipelines(ctx, render_pass, basics, trans, guis, terrain, customs)
+                    render.set_pipelines(
+                        ctx,
+                        render_pass,
+                        basics,
+                        trans,
+                        guis,
+                        terrain,
+                        opaque_customs,
+                        customs,
+                    )
                 })
                 .collect(),
             Render::Custom(f) => customs.push(f),
+            Render::CustomOpaque(f) => opaque_customs.push(f),
             Render::Clipped(rect, render) => {
                 // Drawn as one custom step, so the clipped GUI quads and texts keep their order
-                // relative to each other and the scissor only applies to them.
+                // relative to each other and the scissor only applies to them. Opaque custom
+                // draws are not clipped, like the other 3D renders.
                 let mut clipped_guis = Vec::new();
                 let mut clipped_customs = Vec::new();
                 render.set_pipelines(
@@ -315,6 +335,7 @@ impl<'a, 'pass> Render<'a, 'pass> {
                     trans,
                     &mut clipped_guis,
                     terrain,
+                    opaque_customs,
                     &mut clipped_customs,
                 );
                 customs.push(Box::new(
@@ -365,7 +386,7 @@ impl<'a, 'pass> Render<'a, 'pass> {
                 render.set_pick_pipelines(ctx, render_pass, basics, flats, geoms)
             }
             // Picking is not supported for custom renders
-            Render::Custom(_) => (),
+            Render::Custom(_) | Render::CustomOpaque(_) => (),
             Render::None => (),
         }
     }
