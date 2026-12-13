@@ -23,8 +23,6 @@ use crate::{
 pub mod animation;
 #[cfg(feature = "asset-bundles")]
 mod asset_bundle;
-#[cfg(feature = "asset-bundles")]
-pub mod cpu_mesh;
 pub mod mesh;
 pub mod pick;
 pub mod texture;

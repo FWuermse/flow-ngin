@@ -74,6 +74,23 @@ impl Texture {
         label: &str,
         sample_count: u32,
     ) -> Self {
+        Self::create_depth_texture_with_usage(
+            device,
+            size,
+            label,
+            sample_count,
+            Self::depth_usage(sample_count),
+        )
+    }
+
+    /// A depth texture like `create_depth_texture`, with these usages.
+    pub(crate) fn create_depth_texture_with_usage(
+        device: &wgpu::Device,
+        size: [u32; 2],
+        label: &str,
+        sample_count: u32,
+        usage: wgpu::TextureUsages,
+    ) -> Self {
         let size = wgpu::Extent3d {
             width: size[0].max(1),
             height: size[1].max(1),
@@ -86,7 +103,7 @@ impl Texture {
             sample_count,
             dimension: wgpu::TextureDimension::D2,
             format: Self::DEPTH_FORMAT,
-            usage: Self::depth_usage(sample_count),
+            usage,
             view_formats: &[Self::DEPTH_FORMAT],
         };
         let texture = device.create_texture(&desc);

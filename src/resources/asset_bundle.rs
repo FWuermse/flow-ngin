@@ -43,7 +43,7 @@ fn percent_decode(s: &str) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
-pub(crate) fn resolve(base: &str, uri: &str) -> Result<String> {
+fn resolve(base: &str, uri: &str) -> Result<String> {
     let uri = String::from_utf8(percent_decode(uri)?)?.replace('\\', "/");
     ensure!(
         !uri.starts_with('/') && !uri.contains(':'),
@@ -66,7 +66,7 @@ pub(crate) fn resolve(base: &str, uri: &str) -> Result<String> {
     }
     Ok(parts.join("/"))
 }
-pub(crate) fn bytes(files: &AssetFiles, base: &str, uri: &str) -> Result<Vec<u8>> {
+fn bytes(files: &AssetFiles, base: &str, uri: &str) -> Result<Vec<u8>> {
     if uri.starts_with("data:") {
         return decode_uri(uri);
     }

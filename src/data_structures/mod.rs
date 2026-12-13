@@ -7,8 +7,7 @@
 //! - `block` is an instanced building blocks (pre-configured model + instance data)
 //! - `instance` holds per-instance transformation and attribute data
 //! - `scene_graph` enables hierarchical scene organization
-//! - `terrain` is a seed-based tiled heightmap that streams around the camera, with edits
-//!   (plateaus, raising and lowering) and a `Noise` snapshot other code reads heights from
+//! - `terrain` will be used for terrain mesh and management
 
 pub mod block;
 pub mod collision;

@@ -7,6 +7,7 @@ use winit::{dpi::PhysicalPosition, window::Window};
 use crate::{
     camera::{self, CameraResources, CameraUniform, Projection},
     data_structures::{instance::Instance, texture},
+    frame::{FrameState, RunConfig, SceneTargets},
     pick::PickId,
     pipelines::{
         basic::mk_basic_pipeline,
@@ -137,10 +138,33 @@ pub struct ScreenSizeResources {
     pub bind_group_layout: wgpu::BindGroupLayout,
 }
 
+/// A depth attachment of `size` with `sample_count` samples.
+pub(crate) fn scene_depth_texture(
+    device: &wgpu::Device,
+    frame: &FrameState,
+    size: [u32; 2],
+    sample_count: u32,
+) -> texture::Texture {
+    let mut usage = texture::Texture::depth_usage(sample_count);
+    if sample_count > 1 && frame.ms_depth_readable {
+        usage |= wgpu::TextureUsages::TEXTURE_BINDING;
+    }
+    texture::Texture::create_depth_texture_with_usage(
+        device,
+        size,
+        "depth_texture",
+        sample_count,
+        usage,
+    )
+}
+
 #[derive(Debug)]
 pub struct Context {
     pub window: Arc<Window>,
     pub(crate) depth_texture: texture::Texture,
+    /// The stages' bookkeeping and textures (`frame.rs`).
+    pub(crate) frame: FrameState,
+    pub(crate) downlevel: wgpu::DownlevelCapabilities,
     pub(crate) msaa_view: Option<wgpu::TextureView>,
     pub anti_aliasing: AntiAliasing,
     pub tick_duration_millis: u64,
@@ -163,7 +187,10 @@ pub struct Context {
     pub audio: crate::audio::Audio,
 }
 impl Context {
-    pub(crate) async fn new(window: Arc<Window>) -> Result<Self, anyhow::Error> {
+    pub(crate) async fn new(
+        window: Arc<Window>,
+        run_config: &RunConfig,
+    ) -> Result<Self, anyhow::Error> {
         let size = window.inner_size();
 
         let instance_descriptor = wgpu::InstanceDescriptor {
@@ -199,16 +226,23 @@ impl Context {
             .await?;
         let backend = adapter.get_info().backend;
         log::info!("Graphics backend: {backend:?}");
+        let required_features = run_config.features_for(adapter.features())?;
+        let downlevel = adapter.get_downlevel_capabilities();
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: None,
-                required_features: wgpu::Features::empty(),
-                required_limits: if backend == wgpu::Backend::Gl {
-                    wgpu::Limits::downlevel_webgl2_defaults()
-                } else {
-                    wgpu::Limits::default()
-                }
-                .using_resolution(adapter.limits()),
+                required_features,
+                required_limits: run_config
+                    .required_limits
+                    .clone()
+                    .unwrap_or_else(|| {
+                        if backend == wgpu::Backend::Gl {
+                            wgpu::Limits::downlevel_webgl2_defaults()
+                        } else {
+                            wgpu::Limits::default()
+                        }
+                    })
+                    .using_resolution(adapter.limits()),
                 memory_hints: Default::default(),
                 trace: wgpu::Trace::Off,
                 experimental_features: ExperimentalFeatures::disabled(),
@@ -297,13 +331,12 @@ impl Context {
 
         let anti_aliasing = AntiAliasing::None;
         let sample_count = anti_aliasing.sample_count();
-
-        let depth_texture = texture::Texture::create_depth_texture(
-            &device,
-            [config.width, config.height],
-            "depth_texture",
-            sample_count,
-        );
+        let frame = FrameState {
+            ms_depth_readable: backend != wgpu::Backend::Gl,
+            ..FrameState::default()
+        };
+        let depth_texture =
+            scene_depth_texture(&device, &frame, [config.width, config.height], sample_count);
 
         let msaa_view = if sample_count > 1 {
             Some(texture::Texture::create_msaa_texture(
@@ -443,6 +476,8 @@ impl Context {
             config,
             depth_texture,
             device,
+            downlevel,
+            frame,
             light,
             light_update: LightUpdate::default(),
             mouse,
@@ -457,17 +492,56 @@ impl Context {
         })
     }
 
+    /// The device's features: the required and the available optional ones (`RunConfig`).
+    pub fn features(&self) -> wgpu::Features {
+        self.device.features()
+    }
+
+    /// The device's limits.
+    pub fn limits(&self) -> wgpu::Limits {
+        self.device.limits()
+    }
+
+    /// What the device can do beyond WebGL2 (compute, indirect draws, …).
+    pub fn downlevel_flags(&self) -> wgpu::DownlevelFlags {
+        self.downlevel.flags
+    }
+
+    /// Whether the device runs compute shaders (not on WebGL2).
+    pub fn supports_compute(&self) -> bool {
+        self.downlevel
+            .flags
+            .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+    }
+
+    /// Keeps the scene's colour as textures (`FrameTargets::color`, and with `previous_color`
+    /// the last frame's): the scene is drawn into engine-owned textures and copied to the screen.
+    pub fn enable_scene_targets(&mut self, targets: SceneTargets) {
+        self.frame.scene_targets = Some(targets);
+    }
+
+    /// The format of the scene's colour attachment, for pipelines that draw onto it.
+    pub fn scene_format(&self) -> wgpu::TextureFormat {
+        self.config.format.add_srgb_suffix()
+    }
+
+    /// A depth attachment for the screen with the current anti-aliasing, readable in the frame
+    /// stages where the backend allows.
+    pub(crate) fn scene_depth_texture(&self) -> texture::Texture {
+        scene_depth_texture(
+            &self.device,
+            &self.frame,
+            [self.config.width, self.config.height],
+            self.anti_aliasing.sample_count(),
+        )
+    }
+
     /// Switch anti-aliasing mode at runtime, rebuilding all affected GPU state.
     pub fn configure_anti_aliasing(&mut self, aa: AntiAliasing) {
         self.anti_aliasing = aa;
         let sample_count = aa.sample_count();
 
-        self.depth_texture = texture::Texture::create_depth_texture(
-            &self.device,
-            [self.config.width, self.config.height],
-            "depth_texture",
-            sample_count,
-        );
+        self.depth_texture = self.scene_depth_texture();
 
         self.msaa_view = if sample_count > 1 {
             Some(texture::Texture::create_msaa_texture(

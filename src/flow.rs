@@ -40,6 +40,7 @@ use crate::{
         model::{DrawLight, DrawModel},
         texture::Texture,
     },
+    frame::{FrameStage, FrameTargets, GpuWork, RunConfig},
     loading::Startup,
     pick::{PickId, draw_to_pick_buffer},
     pipelines::transparent::{
@@ -148,6 +149,8 @@ pub enum ImageTestResult {
 /// 5. `on_click()` is called when an object with this flow's ID is clicked
 /// 6. `on_custom_events()` is called for custom application events
 /// 7. `on_render()` is called each frame and specifies how to render `self`
+/// 8. `on_gpu_work()` is called each frame per [`FrameStage`] for the flow's own GPU work
+///    (compute, passes that read the depth buffer or the last frame)
 ///
 pub trait GraphicsFlow<S, E: Send> {
     /// Async preparation before `on_init`; must yield to keep the loader animating.
@@ -247,6 +250,13 @@ pub trait GraphicsFlow<S, E: Send> {
         Render::None
     }
 
+    /// The flow's own GPU work at `stage` of this frame: compute passes, or render passes that
+    /// read the depth buffer, the scene's colour or the last frame's (see [`crate::frame`]).
+    /// Called each frame for every stage, after `on_render`. Most flows have none.
+    fn on_gpu_work(&self, _stage: FrameStage) -> Vec<GpuWork<'_>> {
+        Vec::new()
+    }
+
     #[cfg(feature = "integration-tests")]
     fn render_to_texture(
         &self,
@@ -278,10 +288,14 @@ pub struct AppState<State: 'static> {
     pub(crate) ctx: Context,
     state: State,
     is_surface_configured: bool,
+    /// The test render's depth texture, kept across frames like the screen's, so the frame
+    /// stages read the last frame's depth in tests too (`crate::frame`).
+    #[cfg(feature = "integration-tests")]
+    test_depth: Option<wgpu::Texture>,
 }
 impl<'a, State: Default> AppState<State> {
-    async fn new(window: Arc<Window>) -> Self {
-        let ctx = Context::new(window).await;
+    async fn new(window: Arc<Window>, run_config: RunConfig) -> Self {
+        let ctx = Context::new(window, &run_config).await;
         let ctx = match ctx {
             Ok(ctx) => ctx,
             Err(e) => panic!(
@@ -295,6 +309,8 @@ impl<'a, State: Default> AppState<State> {
             ctx,
             state,
             is_surface_configured,
+            #[cfg(feature = "integration-tests")]
+            test_depth: None,
         }
     }
 
@@ -308,12 +324,7 @@ impl<'a, State: Default> AppState<State> {
                 .surface
                 .configure(&self.ctx.device, &self.ctx.config);
             let sample_count = self.ctx.anti_aliasing.sample_count();
-            self.ctx.depth_texture = Texture::create_depth_texture(
-                &self.ctx.device,
-                [self.ctx.config.width, self.ctx.config.height],
-                "depth_texture",
-                sample_count,
-            );
+            self.ctx.depth_texture = self.ctx.scene_depth_texture();
             self.ctx.msaa_view = if sample_count > 1 {
                 Some(Texture::create_msaa_texture(
                     &self.ctx.device,
@@ -367,22 +378,43 @@ impl<'a, State: Default> AppState<State> {
         })
     }
 
+    /// Size and sample count of last frame.
     #[cfg(feature = "integration-tests")]
-    fn get_test_depth_texture(&self, extent3d: wgpu::Extent3d, sample_count: u32) -> wgpu::Texture {
-        self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+    fn get_test_depth_texture(
+        &mut self,
+        extent3d: wgpu::Extent3d,
+        sample_count: u32,
+    ) -> wgpu::Texture {
+        if let Some(depth) = self
+            .test_depth
+            .as_ref()
+            .filter(|d| d.size() == extent3d && d.sample_count() == sample_count)
+        {
+            return depth.clone();
+        }
+        let depth = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Pick depth texture"),
             size: extent3d,
             mip_level_count: 1,
             sample_count,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
+            // Readable in the frame stages, like the screen's (`crate::frame`).
             usage: if sample_count > 1 {
-                wgpu::TextureUsages::RENDER_ATTACHMENT
+                if self.ctx.frame.ms_depth_readable {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                } else {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                }
             } else {
-                wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT
+                wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
             },
             view_formats: &[],
-        })
+        });
+        self.test_depth = Some(depth.clone());
+        depth
     }
 
     #[cfg(feature = "integration-tests")]
@@ -473,168 +505,317 @@ impl<'a, State: Default> AppState<State> {
         #[cfg(feature = "integration-tests")]
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let mut encoder: wgpu::CommandEncoder =
-            self.ctx
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Render Encoder"),
-                });
-        {
-            let mut render_pass: wgpu::RenderPass<'_> =
-                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Render Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        #[cfg(feature = "integration-tests")]
-                        view: msaa_tex_view.as_ref().unwrap_or(&tex_view),
-                        #[cfg(not(feature = "integration-tests"))]
-                        view: self.ctx.msaa_view.as_ref().unwrap_or(&view),
-                        #[cfg(feature = "integration-tests")]
-                        resolve_target: if msaa_tex_view.is_some() {
-                            Some(&tex_view)
-                        } else {
-                            None
-                        },
-                        #[cfg(not(feature = "integration-tests"))]
-                        resolve_target: if self.ctx.msaa_view.is_some() {
-                            Some(&view)
-                        } else {
-                            None
-                        },
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(self.ctx.clear_colour),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        #[cfg(feature = "integration-tests")]
-                        view: &depth_view,
-                        #[cfg(not(feature = "integration-tests"))]
-                        view: &self.ctx.depth_texture.view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Store,
+        // A flow may have moved the camera after its uniform was written (`Out::Configure` in
+        // `on_update`). Write it again, so the scene is drawn with the camera of this frame.
+        self.ctx
+            .camera
+            .uniform
+            .update_view_proj(&self.ctx.camera.camera, &self.ctx.projection);
+        self.ctx.queue.write_buffer(
+            &self.ctx.camera.buffer,
+            0,
+            bytemuck::cast_slice(&[self.ctx.camera.uniform]),
+        );
+        let view_proj = self.ctx.projection.calc_matrix() * self.ctx.camera.camera.calc_matrix();
+
+        // The frame is recorded in this block, so the flows' borrowed work and renders end
+        // with it.
+        let encoder = {
+            // The flows' own GPU work, per stage (`crate::frame`).
+            let mut work: [Vec<GpuWork<'_>>; 3] = Default::default();
+            for flow in graphics_flows.iter() {
+                for (i, stage) in FrameStage::ALL.into_iter().enumerate() {
+                    work[i].extend(flow.on_gpu_work(stage));
+                }
+            }
+            let any_work = work.iter().any(|w| !w.is_empty());
+            let split_after_opaque = !work[1].is_empty();
+
+            #[cfg(not(feature = "integration-tests"))]
+            let frame_size = [self.ctx.config.width, self.ctx.config.height];
+            #[cfg(feature = "integration-tests")]
+            let frame_size = {
+                let (width, height) = self.get_with_height();
+                [width, height]
+            };
+            let sample_count = self.ctx.anti_aliasing.sample_count();
+            let color_format = self.ctx.config.format.add_srgb_suffix();
+            // Make what this frame needs before borrowing the context for drawing.
+            let device = self.ctx.device.clone();
+            let scene_targets = self.ctx.frame.scene_targets;
+            if scene_targets.is_some() {
+                self.ctx
+                    .frame
+                    .scene_textures(&device, frame_size, color_format);
+                self.ctx.frame.blit(&device, color_format);
+            }
+            let resolve_depth = any_work && sample_count > 1 && self.ctx.frame.ms_depth_readable;
+            if resolve_depth {
+                self.ctx.frame.resolved_depth(&device, frame_size);
+                self.ctx.frame.depth_resolve(&device);
+            }
+
+            let ctx = &self.ctx;
+            let frame = &ctx.frame;
+            #[cfg(not(feature = "integration-tests"))]
+            let (final_view, msaa_view, depth_view) =
+                (&view, ctx.msaa_view.as_ref(), &ctx.depth_texture.view);
+            #[cfg(feature = "integration-tests")]
+            let (final_view, msaa_view, depth_view) =
+                (&tex_view, msaa_tex_view.as_ref(), &depth_view);
+            // The scene resolves into the scene texture when scene targets are on, else the screen.
+            let scene_view = frame.scene.as_ref().map(|scene| &scene[frame.current].view);
+            let previous_color = frame
+                .scene
+                .as_ref()
+                .filter(|_| scene_targets.is_some_and(|t| t.previous_color) && frame.previous_valid)
+                .map(|scene| &scene[1 - frame.current].view);
+            let main_target = scene_view.unwrap_or(final_view);
+            let (color_attachment, color_resolve) = match msaa_view {
+                Some(msaa) => (msaa, Some(main_target)),
+                None => (main_target, None),
+            };
+            let readable_depth = if sample_count == 1 {
+                Some(depth_view)
+            } else {
+                frame
+                    .resolved_depth
+                    .as_ref()
+                    .filter(|_| frame.ms_depth_readable)
+                    .map(|t| &t.view)
+            };
+            let (view_proj, previous_view_proj, inverse_view_proj) = frame.matrices(view_proj);
+            let targets = |stage: FrameStage| FrameTargets {
+                stage,
+                size: frame_size,
+                sample_count,
+                frame_index: frame.frame_index,
+                view_proj,
+                previous_view_proj,
+                inverse_view_proj,
+                depth: readable_depth,
+                depth_attachment: depth_view,
+                color_attachment,
+                color_resolve,
+                color_format,
+                color: scene_view.filter(|_| stage != FrameStage::BeforeScene),
+                previous_color,
+            };
+            let resolve = |encoder: &mut wgpu::CommandEncoder| {
+                if let (true, Some(pipeline), Some(resolved)) = (
+                    resolve_depth,
+                    frame.depth_resolve.as_ref(),
+                    frame.resolved_depth.as_ref(),
+                ) {
+                    crate::frame::fullscreen_pass(
+                        &ctx.device,
+                        encoder,
+                        pipeline,
+                        depth_view,
+                        None,
+                        Some(&resolved.view),
+                    );
+                }
+            };
+            let main_pass = |encoder: &mut wgpu::CommandEncoder, load: bool| {
+                encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Render Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: color_attachment,
+                            resolve_target: color_resolve,
+                            ops: wgpu::Operations {
+                                load: if load {
+                                    wgpu::LoadOp::Load
+                                } else {
+                                    wgpu::LoadOp::Clear(ctx.clear_colour)
+                                },
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: depth_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: if load {
+                                    wgpu::LoadOp::Load
+                                } else {
+                                    wgpu::LoadOp::Clear(1.0)
+                                },
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
                         }),
-                        stencil_ops: None,
-                    }),
-                    occlusion_query_set: None,
-                    timestamp_writes: None,
-                    ..Default::default()
+                        occlusion_query_set: None,
+                        timestamp_writes: None,
+                        ..Default::default()
+                    })
+                    .forget_lifetime()
+            };
+
+            let mut encoder: wgpu::CommandEncoder =
+                ctx.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Render Encoder"),
+                    });
+            let [before_scene, after_opaque, after_scene] = work;
+            if !before_scene.is_empty() {
+                let targets = targets(FrameStage::BeforeScene);
+                for work in before_scene {
+                    work(ctx, &targets, &mut encoder);
+                }
+            }
+            {
+                let mut render_pass: wgpu::RenderPass<'_> = main_pass(&mut encoder, false);
+
+                // Actual rendering:
+                if ctx.light.model.is_some() {
+                    render_pass.set_pipeline(&ctx.pipelines.light);
+                    render_pass.draw_light_model(
+                        ctx.light.model.as_ref().unwrap(),
+                        &ctx.camera.bind_group,
+                        &ctx.light.bind_group,
+                    );
+                }
+                let mut basics: Vec<Instanced> = Vec::new();
+                let mut trans: Vec<(Instanced, TransparencyUniform)> = Vec::new();
+                let mut guis: Vec<Flat> = Vec::new();
+                let mut terrain: Vec<Geometry> = Vec::new();
+                let mut opaque_customs = Vec::new();
+                let mut customs = Vec::new();
+                graphics_flows.iter().for_each(|flow| {
+                    let render = flow.on_render();
+                    render.set_pipelines(
+                        ctx,
+                        &mut render_pass,
+                        &mut basics,
+                        &mut trans,
+                        &mut guis,
+                        &mut terrain,
+                        &mut opaque_customs,
+                        &mut customs,
+                    );
                 });
 
-            // Actual rendering:
-            if self.ctx.light.model.is_some() {
-                render_pass.set_pipeline(&self.ctx.pipelines.light);
-                render_pass.draw_light_model(
-                    self.ctx.light.model.as_ref().unwrap(),
-                    &self.ctx.camera.bind_group,
-                    &self.ctx.light.bind_group,
-                );
-            }
-            let mut basics: Vec<Instanced> = Vec::new();
-            let mut trans: Vec<(Instanced, TransparencyUniform)> = Vec::new();
-            let mut guis: Vec<Flat> = Vec::new();
-            let mut terrain: Vec<Geometry> = Vec::new();
-            let mut opaque_customs = Vec::new();
-            let mut customs = Vec::new();
-            graphics_flows.iter_mut().for_each(|flow| {
-                let render = flow.on_render();
-                render.set_pipelines(
-                    &self.ctx,
-                    &mut render_pass,
-                    &mut basics,
-                    &mut trans,
-                    &mut guis,
-                    &mut terrain,
-                    &mut opaque_customs,
-                    &mut customs,
-                );
-            });
-
-            for instanced in basics {
-                if instanced.amount == 0 {
-                    log::debug!("you attemted to render instances, nothing drawn to screen.");
-                    continue;
+                for instanced in basics {
+                    if instanced.amount == 0 {
+                        log::debug!("you attemted to render instances, nothing drawn to screen.");
+                        continue;
+                    }
+                    let Some(amount) = instanced.checked_amount("opaque") else {
+                        continue;
+                    };
+                    let pipelines = &ctx.pipelines;
+                    render_pass.set_pipeline(match (instanced.front_face, instanced.tiled) {
+                        (wgpu::FrontFace::Cw, false) => &pipelines.basic_cw,
+                        (wgpu::FrontFace::Cw, true) => &pipelines.basic_tiled_cw,
+                        (wgpu::FrontFace::Ccw, false) => &pipelines.basic,
+                        (wgpu::FrontFace::Ccw, true) => &pipelines.basic_tiled,
+                    });
+                    render_pass.set_vertex_buffer(1, instanced.instance.slice(..));
+                    render_pass.draw_model_instanced(
+                        &instanced.model,
+                        0..amount,
+                        &ctx.camera.bind_group,
+                        &ctx.light.bind_group,
+                    );
                 }
-                let Some(amount) = instanced.checked_amount("opaque") else {
-                    continue;
-                };
-                let pipelines = &self.ctx.pipelines;
-                render_pass.set_pipeline(match (instanced.front_face, instanced.tiled) {
-                    (wgpu::FrontFace::Cw, false) => &pipelines.basic_cw,
-                    (wgpu::FrontFace::Cw, true) => &pipelines.basic_tiled_cw,
-                    (wgpu::FrontFace::Ccw, false) => &pipelines.basic,
-                    (wgpu::FrontFace::Ccw, true) => &pipelines.basic_tiled,
-                });
-                render_pass.set_vertex_buffer(1, instanced.instance.slice(..));
-                render_pass.draw_model_instanced(
-                    &instanced.model,
-                    0..amount,
-                    &self.ctx.camera.bind_group,
-                    &self.ctx.light.bind_group,
-                );
-            }
 
-            render_pass.set_pipeline(&self.ctx.pipelines.terrain);
-            for button in terrain {
-                render_pass.set_vertex_buffer(1, button.instance.slice(..));
-                render_pass.set_bind_group(0, button.group, &[]);
-                render_pass.set_bind_group(1, &self.ctx.camera.bind_group, &[]);
-                render_pass.set_bind_group(2, &self.ctx.light.bind_group, &[]);
-                render_pass.set_vertex_buffer(0, button.vertex.slice(..));
-                render_pass.set_index_buffer(button.index.slice(..), wgpu::IndexFormat::Uint16);
-                render_pass.draw_indexed(0..button.amount as u32, 0, 0..1);
-            }
-
-            // Custom draws that belong to the opaque phase (they write depth), so the
-            // transparent objects below blend over them.
-            for custom in opaque_customs {
-                custom(&self.ctx, &mut render_pass);
-            }
-
-            render_pass.set_pipeline(&self.ctx.pipelines.transparent);
-            let transparency_layout = mk_transparency_bind_group_layout(&self.ctx.device);
-            for (instanced, transparency) in trans {
-                if instanced.amount == 0 {
-                    log::debug!("you attemted to render instances, nothing drawn to screen.");
-                    continue;
+                render_pass.set_pipeline(&ctx.pipelines.terrain);
+                for button in terrain {
+                    render_pass.set_vertex_buffer(1, button.instance.slice(..));
+                    render_pass.set_bind_group(0, button.group, &[]);
+                    render_pass.set_bind_group(1, &ctx.camera.bind_group, &[]);
+                    render_pass.set_bind_group(2, &ctx.light.bind_group, &[]);
+                    render_pass.set_vertex_buffer(0, button.vertex.slice(..));
+                    render_pass.set_index_buffer(button.index.slice(..), wgpu::IndexFormat::Uint16);
+                    render_pass.draw_indexed(0..button.amount as u32, 0, 0..1);
                 }
-                let Some(amount) = instanced.checked_amount("transparent") else {
-                    continue;
-                };
-                let transparency_buffer =
-                    self.ctx
-                        .device
-                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("Transparency Buffer"),
-                            contents: bytemuck::bytes_of(&transparency),
-                            usage: wgpu::BufferUsages::UNIFORM,
-                        });
-                let transparency_bind_group = mk_transparency_bind_group(
-                    &self.ctx.device,
-                    &transparency_buffer,
-                    &transparency_layout,
-                );
-                render_pass.set_bind_group(3, &transparency_bind_group, &[]);
-                render_pass.set_vertex_buffer(1, instanced.instance.slice(..));
-                render_pass.draw_model_instanced(
-                    &instanced.model,
-                    0..amount,
-                    &self.ctx.camera.bind_group,
-                    &self.ctx.light.bind_group,
-                );
-            }
 
-            render_pass.set_pipeline(&self.ctx.pipelines.gui);
-            render_pass.set_bind_group(1, &self.ctx.screen_size.bind_group, &[]);
-            for flat in &guis {
-                crate::render::draw_flat(&mut render_pass, flat);
-            }
+                // Custom draws that belong to the opaque phase (they write depth), so the
+                // transparent objects below blend over them.
+                for custom in opaque_customs {
+                    custom(ctx, &mut render_pass);
+                }
 
-            for custom in customs {
-                custom(&self.ctx, &mut render_pass);
+                // Work after the opaque phase runs between two halves of the main pass.
+                if split_after_opaque {
+                    drop(render_pass);
+                    resolve(&mut encoder);
+                    let targets = targets(FrameStage::AfterOpaque);
+                    for work in after_opaque {
+                        work(ctx, &targets, &mut encoder);
+                    }
+                    render_pass = main_pass(&mut encoder, true);
+                }
+
+                render_pass.set_pipeline(&ctx.pipelines.transparent);
+                let transparency_layout = mk_transparency_bind_group_layout(&ctx.device);
+                for (instanced, transparency) in trans {
+                    if instanced.amount == 0 {
+                        log::debug!("you attemted to render instances, nothing drawn to screen.");
+                        continue;
+                    }
+                    let Some(amount) = instanced.checked_amount("transparent") else {
+                        continue;
+                    };
+                    let transparency_buffer =
+                        ctx.device
+                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("Transparency Buffer"),
+                                contents: bytemuck::bytes_of(&transparency),
+                                usage: wgpu::BufferUsages::UNIFORM,
+                            });
+                    let transparency_bind_group = mk_transparency_bind_group(
+                        &ctx.device,
+                        &transparency_buffer,
+                        &transparency_layout,
+                    );
+                    render_pass.set_bind_group(3, &transparency_bind_group, &[]);
+                    render_pass.set_vertex_buffer(1, instanced.instance.slice(..));
+                    render_pass.draw_model_instanced(
+                        &instanced.model,
+                        0..amount,
+                        &ctx.camera.bind_group,
+                        &ctx.light.bind_group,
+                    );
+                }
+
+                render_pass.set_pipeline(&ctx.pipelines.gui);
+                render_pass.set_bind_group(1, &ctx.screen_size.bind_group, &[]);
+                for flat in &guis {
+                    crate::render::draw_flat(&mut render_pass, flat);
+                }
+
+                for custom in customs {
+                    custom(ctx, &mut render_pass);
+                }
             }
-        }
+            // The depth of the whole scene, for `AfterScene` and for the next frame's
+            // `BeforeScene` (with anti-aliasing; a no-op otherwise).
+            resolve(&mut encoder);
+            if !after_scene.is_empty() {
+                let targets = targets(FrameStage::AfterScene);
+                for work in after_scene {
+                    work(ctx, &targets, &mut encoder);
+                }
+            }
+            // With scene targets, the scene was drawn into an engine texture: copy it to the screen.
+            if let (Some(scene_view), Some(blit)) = (scene_view, frame.blit.as_ref()) {
+                crate::frame::fullscreen_pass(
+                    &ctx.device,
+                    &mut encoder,
+                    blit,
+                    scene_view,
+                    Some(final_view),
+                    None,
+                );
+            }
+            encoder
+        };
+        self.ctx.frame.finish(view_proj);
+        #[cfg(feature = "integration-tests")]
+        let mut encoder = encoder;
 
         #[cfg(feature = "integration-tests")]
         let output_buffer = {
@@ -734,6 +915,8 @@ pub struct App<State: 'static, Event: 'static> {
     // This holds the constructors at the star.
     // We use Option to `take()` it after use.
     constructors: Option<Vec<FlowConstructor<State, Event>>>,
+    /// How the device is made (`run_with`).
+    run_config: RunConfig,
     startup: Option<Startup<State, Event>>,
     last_time: Instant,
     time_since_tick: Duration,
@@ -747,6 +930,7 @@ where
     fn new(
         event_loop: &EventLoop<FlowEvent<State, Event>>,
         constructors: Vec<FlowConstructor<State, Event>>,
+        run_config: RunConfig,
     ) -> Self {
         let proxy = event_loop.create_proxy();
         #[cfg(not(target_arch = "wasm32"))]
@@ -760,6 +944,7 @@ where
             state: None,
             graphics_flows: Vec::new(),
             constructors: Some(constructors),
+            run_config,
             startup: None,
             last_time: Instant::now(),
             time_since_tick: Duration::from_millis(0),
@@ -916,15 +1101,18 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let state = self.async_runtime.block_on(AppState::new(window));
+            let state = self
+                .async_runtime
+                .block_on(AppState::new(window, self.run_config.clone()));
             self.start_loading(state);
         }
 
         #[cfg(target_arch = "wasm32")]
         {
             let proxy = self.proxy.clone();
+            let run_config = self.run_config.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let state = AppState::new(window).await;
+                let state = AppState::new(window, run_config).await;
                 let _ = proxy.send_event(FlowEvent::Initialized { state });
             });
         }
@@ -1496,6 +1684,15 @@ fn spawn_sound_load<State: 'static, Event: Send + 'static>(
 pub fn run<State: 'static + Default, Event: Send + 'static>(
     constructors: Vec<FlowConstructor<State, Event>>,
 ) -> anyhow::Result<()> {
+    run_with(constructors, RunConfig::default())
+}
+
+/// Runs the flows like [`run`], with the device made as `run_config` asks (optional and
+/// required features, limits).
+pub fn run_with<State: 'static + Default, Event: Send + 'static>(
+    constructors: Vec<FlowConstructor<State, Event>>,
+    run_config: RunConfig,
+) -> anyhow::Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Err(e) = env_logger::try_init() {
@@ -1533,7 +1730,7 @@ pub fn run<State: 'static + Default, Event: Send + 'static>(
     #[cfg(not(feature = "integration-tests"))]
     let event_loop: EventLoop<FlowEvent<State, Event>> = EventLoop::with_user_event().build()?;
 
-    let app: App<State, Event> = App::new(&event_loop, constructors);
+    let app: App<State, Event> = App::new(&event_loop, constructors, run_config);
 
     #[cfg(not(target_arch = "wasm32"))]
     {
