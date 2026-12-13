@@ -138,6 +138,10 @@ impl TextLabel {
         }
     }
 
+    pub fn set_color(&mut self, color: [u8; 3]) {
+        self.color = color;
+    }
+
     fn text_align(&self) -> Option<Align> {
         match self.placement.halign {
             HAlign::Left => None,
