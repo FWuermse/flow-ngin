@@ -229,11 +229,16 @@ impl BuildingBlocks {
         height: f32,
         distance: f32,
     ) -> Self {
-        let model = resources::sprite_model(device, queue, texture, height).expect("LOD sprite mesh");
+        let model =
+            resources::sprite_model(device, queue, texture, height).expect("LOD sprite mesh");
         self.lod = Some(Lod {
             model,
             distance,
-            instance_buffer: mk_instance_buffer(device, "LOD Instance Buffer", self.instances.len()),
+            instance_buffer: mk_instance_buffer(
+                device,
+                "LOD Instance Buffer",
+                self.instances.len(),
+            ),
             amount: 0,
         });
         // Both buffers are sized to all instances from here on
@@ -282,8 +287,10 @@ impl BuildingBlocks {
             .collect::<Vec<_>>();
         if self.buffer_size_needs_change {
             // Sized to all instances so a changing near/far split never reallocates
-            self.instance_buffer = mk_instance_buffer(device, "Instance Buffer", self.instances.len());
-            lod.instance_buffer = mk_instance_buffer(device, "LOD Instance Buffer", self.instances.len());
+            self.instance_buffer =
+                mk_instance_buffer(device, "Instance Buffer", self.instances.len());
+            lod.instance_buffer =
+                mk_instance_buffer(device, "LOD Instance Buffer", self.instances.len());
             self.buffer_size_needs_change = false;
         }
         queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&near));
@@ -329,11 +336,23 @@ impl BuildingBlocks {
         self.buffer_size_needs_change || self.near_amount != self.instances.len()
     }
 
-    fn write_runs(&self, queue: &wgpu::Queue, indices: &[usize], to_raw: impl Fn(&Instance) -> InstanceRaw) {
+    fn write_runs(
+        &self,
+        queue: &wgpu::Queue,
+        indices: &[usize],
+        to_raw: impl Fn(&Instance) -> InstanceRaw,
+    ) {
         let stride = std::mem::size_of::<InstanceRaw>() as wgpu::BufferAddress;
         for run in index_runs(indices) {
-            let raws = self.instances[run.clone()].iter().map(&to_raw).collect::<Vec<_>>();
-            queue.write_buffer(&self.instance_buffer, run.start as u64 * stride, bytemuck::cast_slice(&raws));
+            let raws = self.instances[run.clone()]
+                .iter()
+                .map(&to_raw)
+                .collect::<Vec<_>>();
+            queue.write_buffer(
+                &self.instance_buffer,
+                run.start as u64 * stride,
+                bytemuck::cast_slice(&raws),
+            );
         }
     }
 
@@ -481,14 +500,18 @@ impl<'a, 'pass> GPUResource<'a, 'pass> for BuildingBlocks {
     fn get_render(&'a self) -> Render<'a, 'pass> {
         // Only emit draws that have instances
         let near = (self.near_amount > 0).then(|| self.to_instanced());
-        let far = self.lod.as_ref().filter(|lod| lod.amount > 0).map(|lod| Instanced {
-            instance: &lod.instance_buffer,
-            model: &lod.model,
-            amount: lod.amount,
-            front_face: wgpu::FrontFace::Ccw,
-            tiled: false,
-            id: self.id,
-        });
+        let far = self
+            .lod
+            .as_ref()
+            .filter(|lod| lod.amount > 0)
+            .map(|lod| Instanced {
+                instance: &lod.instance_buffer,
+                model: &lod.model,
+                amount: lod.amount,
+                front_face: wgpu::FrontFace::Ccw,
+                tiled: false,
+                id: self.id,
+            });
         match (near, far) {
             (Some(near), Some(far)) => Render::Defaults(vec![near, far]),
             (Some(one), None) | (None, Some(one)) => Render::Default(one),
@@ -529,7 +552,10 @@ mod tests {
     #[test]
     fn index_runs_merges_sorts_and_dedups() {
         assert!(index_runs(&[]).is_empty());
-        assert_eq!(index_runs(&[7, 3, 4, 4, 5, 9, 10, 0]), vec![0..1, 3..6, 7..8, 9..11]);
+        assert_eq!(
+            index_runs(&[7, 3, 4, 4, 5, 9, 10, 0]),
+            vec![0..1, 3..6, 7..8, 9..11]
+        );
     }
 
     #[test]
@@ -583,7 +609,11 @@ mod tests {
     fn billboard_faces_camera() {
         use cgmath::Point3;
         let pos = Vector3::new(1.0, 0.0, 2.0);
-        for cam in [Point3::new(1.0, 5.0, 10.0), Point3::new(-4.0, 0.0, 2.0), Point3::new(3.0, -1.0, -7.0)] {
+        for cam in [
+            Point3::new(1.0, 5.0, 10.0),
+            Point3::new(-4.0, 0.0, 2.0),
+            Point3::new(3.0, -1.0, -7.0),
+        ] {
             let facing = billboard_rotation(pos, cam) * Vector3::unit_z();
             let to_cam = Vector3::new(cam.x - pos.x, 0.0, cam.z - pos.z).normalize();
             assert_relative_eq!(facing.x, to_cam.x, epsilon = 1e-5);

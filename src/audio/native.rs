@@ -46,7 +46,11 @@ impl Decoder {
     /// Decodes wav, ogg (vorbis), mp3 or flac bytes.
     pub async fn decode(&self, bytes: Vec<u8>) -> anyhow::Result<Sound> {
         match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => runtime.spawn_blocking(move || Sound::decode_sync(bytes)).await?,
+            Ok(runtime) => {
+                runtime
+                    .spawn_blocking(move || Sound::decode_sync(bytes))
+                    .await?
+            }
             Err(_) => Sound::decode_sync(bytes),
         }
     }
@@ -143,11 +147,22 @@ impl Output {
         pose: &ListenerPose,
     ) -> Option<Voice> {
         self.mixer.add(self.source(slot, sound, settings, pose));
-        Some(Voice { slot, emitter: settings.spatial })
+        Some(Voice {
+            slot,
+            emitter: settings.spatial,
+        })
     }
 
-    fn source(&self, slot: usize, sound: &Sound, settings: PlaySettings, pose: &ListenerPose) -> VoiceSource {
-        let pan = settings.spatial.map(|emitter| spatial::gains(&emitter, pose));
+    fn source(
+        &self,
+        slot: usize,
+        sound: &Sound,
+        settings: PlaySettings,
+        pose: &ListenerPose,
+    ) -> VoiceSource {
+        let pan = settings
+            .spatial
+            .map(|emitter| spatial::gains(&emitter, pose));
         self.controls.voices[slot].reset(settings, pan.unwrap_or((1.0, 1.0)));
         VoiceSource::new(sound.clone(), settings, self.controls.clone(), slot)
     }
@@ -187,7 +202,12 @@ impl Output {
     pub(super) fn set_listener(&self, _pose: &ListenerPose) {}
 
     /// Moves a spatial voice.
-    pub(super) fn set_position(&self, voice: &mut Voice, position: Point3<f32>, pose: &ListenerPose) {
+    pub(super) fn set_position(
+        &self,
+        voice: &mut Voice,
+        position: Point3<f32>,
+        pose: &ListenerPose,
+    ) {
         if let Some(emitter) = &mut voice.emitter {
             emitter.position = position;
         }
@@ -267,7 +287,8 @@ impl VoiceCtl {
         self.pan_left.store(pan_left);
         self.pan_right.store(pan_right);
         self.target_volume.store(settings.volume);
-        self.fade_secs.store(settings.fade_in.unwrap_or_default().as_secs_f32());
+        self.fade_secs
+            .store(settings.fade_in.unwrap_or_default().as_secs_f32());
         self.stop_after_fade.store(false, Ordering::Relaxed);
         self.paused.store(false, Ordering::Relaxed);
         self.stopped.store(false, Ordering::Relaxed);
@@ -316,7 +337,10 @@ impl VoiceSource {
         };
         let rate = (sound.sample_rate.get() as f32 * speed).round() as u32;
         let generation = controls.voices[slot].generation.load(Ordering::Acquire);
-        let pan = [controls.voices[slot].pan_left.load(), controls.voices[slot].pan_right.load()];
+        let pan = [
+            controls.voices[slot].pan_left.load(),
+            controls.voices[slot].pan_right.load(),
+        ];
         let mut source = Self {
             sample_rate: NonZero::new(rate).unwrap_or(sound.sample_rate),
             sound,
@@ -325,7 +349,11 @@ impl VoiceSource {
             controls,
             slot,
             generation,
-            gain: if settings.fade_in.is_some() { 0.0 } else { settings.volume },
+            gain: if settings.fade_in.is_some() {
+                0.0
+            } else {
+                settings.volume
+            },
             target: settings.volume,
             step: 0.0,
             ramp_left: 0,
@@ -351,7 +379,11 @@ impl VoiceSource {
         self.target = ctl.target_volume.load();
         self.stop_after_fade = ctl.stop_after_fade.load(Ordering::Relaxed);
         // Volume advances once per sample, or once per frame for spatial voices.
-        let steps_per_frame = if self.spatial { 1 } else { self.sound.channels.get() };
+        let steps_per_frame = if self.spatial {
+            1
+        } else {
+            self.sound.channels.get()
+        };
         let steps_per_sec = self.sample_rate.get() as f32 * steps_per_frame as f32;
         let ramp = (ctl.fade_secs.load() * steps_per_sec).max(0.0) as u32;
         if ramp == 0 {
@@ -366,7 +398,11 @@ impl VoiceSource {
     fn advance_volume(&mut self) {
         if self.ramp_left > 0 {
             self.ramp_left -= 1;
-            self.gain = if self.ramp_left == 0 { self.target } else { self.gain + self.step };
+            self.gain = if self.ramp_left == 0 {
+                self.target
+            } else {
+                self.gain + self.step
+            };
         }
     }
 
@@ -388,7 +424,10 @@ impl VoiceSource {
             self.pan = if self.pan_ramp_left == 0 {
                 self.pan_target
             } else {
-                [self.pan[0] + self.pan_step[0], self.pan[1] + self.pan_step[1]]
+                [
+                    self.pan[0] + self.pan_step[0],
+                    self.pan[1] + self.pan_step[1],
+                ]
             };
         }
     }
@@ -498,7 +537,14 @@ pub(super) mod tests {
     fn source(sound: Sound, settings: PlaySettings) -> (VoiceSource, Output, Voice) {
         let (output, _mix) = Output::detached();
         let source = output.source(0, &sound, settings, &ListenerPose::default());
-        (source, output, Voice { slot: 0, emitter: settings.spatial })
+        (
+            source,
+            output,
+            Voice {
+                slot: 0,
+                emitter: settings.spatial,
+            },
+        )
     }
 
     /// 16-bit PCM mono wav with the given samples.
@@ -546,7 +592,10 @@ pub(super) mod tests {
 
     #[test]
     fn plays_once_with_volume() {
-        let settings = PlaySettings { volume: 0.5, ..Default::default() };
+        let settings = PlaySettings {
+            volume: 0.5,
+            ..Default::default()
+        };
         let (source, output, voice) = source(sound(vec![1.0; 4], 1, 10), settings);
         assert!(!output.is_finished(&voice));
         let out: Vec<_> = source.collect();
@@ -556,16 +605,25 @@ pub(super) mod tests {
 
     #[test]
     fn loops() {
-        let settings = PlaySettings { looped: true, ..Default::default() };
+        let settings = PlaySettings {
+            looped: true,
+            ..Default::default()
+        };
         let (source, output, voice) = source(sound(vec![1.0, 2.0], 1, 10), settings);
         let out: Vec<_> = source.take(5).collect();
         assert_eq!(out, vec![1.0, 2.0, 1.0, 2.0, 1.0]);
-        assert!(output.is_finished(&voice), "dropping the source frees the slot");
+        assert!(
+            output.is_finished(&voice),
+            "dropping the source frees the slot"
+        );
     }
 
     #[test]
     fn fades_in() {
-        let settings = PlaySettings { fade_in: Some(Duration::from_millis(400)), ..Default::default() };
+        let settings = PlaySettings {
+            fade_in: Some(Duration::from_millis(400)),
+            ..Default::default()
+        };
         let (source, _output, _voice) = source(sound(vec![1.0; 6], 1, 10), settings);
         let out: Vec<_> = source.collect();
         assert_eq!(out, vec![0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
@@ -573,7 +631,10 @@ pub(super) mod tests {
 
     #[test]
     fn fade_out_stops() {
-        let settings = PlaySettings { looped: true, ..Default::default() };
+        let settings = PlaySettings {
+            looped: true,
+            ..Default::default()
+        };
         let (mut source, output, mut voice) = source(sound(vec![1.0], 1, 10), settings);
         assert_eq!(source.next(), Some(1.0));
         output.fade_out(&mut voice, Duration::from_millis(200));
@@ -583,7 +644,8 @@ pub(super) mod tests {
 
     #[test]
     fn pause_resume_and_stop() {
-        let (mut source, output, mut voice) = source(sound(vec![1.0, 2.0, 3.0], 1, 10), PlaySettings::default());
+        let (mut source, output, mut voice) =
+            source(sound(vec![1.0, 2.0, 3.0], 1, 10), PlaySettings::default());
         assert_eq!(source.next(), Some(1.0));
         output.pause(&mut voice);
         assert_eq!(source.next(), Some(0.0));
@@ -595,28 +657,43 @@ pub(super) mod tests {
 
     #[test]
     fn reused_slot_starts_clean() {
-        let (mut source, output, mut voice) = source(sound(vec![1.0], 1, 10), PlaySettings::default());
+        let (mut source, output, mut voice) =
+            source(sound(vec![1.0], 1, 10), PlaySettings::default());
         output.fade_to(&mut voice, 0.1, Duration::ZERO);
         output.pause(&mut voice);
         assert_eq!(source.next(), Some(0.0));
         drop(source);
         assert!(output.is_finished(&voice));
 
-        let mut source =
-            output.source(0, &sound(vec![1.0], 1, 10), PlaySettings::default(), &ListenerPose::default());
+        let mut source = output.source(
+            0,
+            &sound(vec![1.0], 1, 10),
+            PlaySettings::default(),
+            &ListenerPose::default(),
+        );
         assert!(!output.is_finished(&voice));
-        assert_eq!(source.next(), Some(1.0), "no pause or volume left over from the old voice");
+        assert_eq!(
+            source.next(),
+            Some(1.0),
+            "no pause or volume left over from the old voice"
+        );
     }
 
     #[test]
     fn speed_changes_reported_rate() {
-        let settings = PlaySettings { speed: 2.0, ..Default::default() };
+        let settings = PlaySettings {
+            speed: 2.0,
+            ..Default::default()
+        };
         let (source, _output, _voice) = source(sound(vec![0.0], 1, 22050), settings);
         assert_eq!(source.sample_rate().get(), 44100);
     }
 
     fn spatial_at(x: f32) -> PlaySettings {
-        PlaySettings { spatial: Some(Emitter::at((x, 0.0, 0.0))), ..Default::default() }
+        PlaySettings {
+            spatial: Some(Emitter::at((x, 0.0, 0.0))),
+            ..Default::default()
+        }
     }
 
     fn close(a: Sample, b: Sample) {
@@ -638,7 +715,8 @@ pub(super) mod tests {
 
     #[test]
     fn spatial_voice_mixes_stereo_down_to_mono() {
-        let (source, _output, _voice) = source(sound(vec![1.0, 0.0, 0.5, 0.5], 2, 10), spatial_at(1.0));
+        let (source, _output, _voice) =
+            source(sound(vec![1.0, 0.0, 0.5, 0.5], 2, 10), spatial_at(1.0));
         let out: Vec<_> = source.collect();
         assert_eq!(out.len(), 4, "two stereo frames stay two frames");
         close(out[1], 0.5);
@@ -647,14 +725,24 @@ pub(super) mod tests {
 
     #[test]
     fn moving_the_emitter_ramps_the_pan_instead_of_jumping() {
-        let settings = PlaySettings { looped: true, ..spatial_at(1.0) };
+        let settings = PlaySettings {
+            looped: true,
+            ..spatial_at(1.0)
+        };
         let (mut source, output, mut voice) = source(sound(vec![1.0], 1, 1000), settings);
         close(source.next().unwrap(), 0.0);
         close(source.next().unwrap(), 1.0);
-        output.set_position(&mut voice, Point3::new(-1.0, 0.0, 0.0), &ListenerPose::default());
+        output.set_position(
+            &mut voice,
+            Point3::new(-1.0, 0.0, 0.0),
+            &ListenerPose::default(),
+        );
         let first_left = source.next().unwrap();
         let _ = source.next();
-        assert!(first_left > 0.0 && first_left < 0.5, "starts moving: {first_left}");
+        assert!(
+            first_left > 0.0 && first_left < 0.5,
+            "starts moving: {first_left}"
+        );
         // 10 ms at 1000 Hz: settled after 10 frames.
         let frames: Vec<_> = source.by_ref().take(20).collect();
         close(frames[18], 1.0);
@@ -665,20 +753,34 @@ pub(super) mod tests {
     fn listener_changes_reach_spatial_voices_only() {
         let (output, _mix) = Output::detached_with(2);
         let pose = ListenerPose::default();
-        let spatial = output.play(0, &sound(vec![1.0], 1, 10), spatial_at(1.0), &pose).unwrap();
-        let flat = output.play(1, &sound(vec![1.0], 1, 10), PlaySettings::default(), &pose).unwrap();
-        let behind = ListenerPose { forward: Vector3::unit_z(), ..pose };
+        let spatial = output
+            .play(0, &sound(vec![1.0], 1, 10), spatial_at(1.0), &pose)
+            .unwrap();
+        let flat = output
+            .play(1, &sound(vec![1.0], 1, 10), PlaySettings::default(), &pose)
+            .unwrap();
+        let behind = ListenerPose {
+            forward: Vector3::unit_z(),
+            ..pose
+        };
         output.respatialize(&spatial, &behind);
         output.respatialize(&flat, &behind);
         // Facing +Z, the emitter at +X is on the left.
         close(output.controls.voices[0].pan_left.load(), 1.0);
         close(output.controls.voices[0].pan_right.load(), 0.0);
-        assert_eq!(output.controls.voices[1].pan_left.load(), 1.0, "flat voices are untouched");
+        assert_eq!(
+            output.controls.voices[1].pan_left.load(),
+            1.0,
+            "flat voices are untouched"
+        );
     }
 
     #[test]
     fn pausing_a_spatial_voice_keeps_left_and_right_aligned() {
-        let settings = PlaySettings { looped: true, ..spatial_at(1.0) };
+        let settings = PlaySettings {
+            looped: true,
+            ..spatial_at(1.0)
+        };
         let (mut source, output, mut voice) = source(sound(vec![1.0], 1, 10), settings);
         close(source.next().unwrap(), 0.0);
         output.pause(&mut voice);

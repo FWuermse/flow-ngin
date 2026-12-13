@@ -813,7 +813,9 @@ impl<State, Event> Debug for FlowEvent<State, Event> {
                 .field("recipient", recipient)
                 .finish(),
             #[cfg(feature = "audio")]
-            Self::SoundLoaded { path, .. } => f.debug_struct("SoundLoaded").field("path", path).finish(),
+            Self::SoundLoaded { path, .. } => {
+                f.debug_struct("SoundLoaded").field("path", path).finish()
+            }
             Self::Custom(_) => f.write_str("Custom(E)"),
             Self::Exit => f.write_str("Exit"),
         }
@@ -1209,7 +1211,8 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                         #[cfg(feature = "audio")]
                         {
                             let camera = &state.ctx.camera.camera;
-                            let (position, forward, up) = (camera.position, camera.forward(), camera.up());
+                            let (position, forward, up) =
+                                (camera.position, camera.forward(), camera.up());
                             state.ctx.audio.follow_camera(position, forward, up);
                         }
                         state.ctx.queue.write_buffer(
@@ -1425,9 +1428,11 @@ fn take_forwarded<S, E: Send>(out: Out<S, E>, forwarded: &mut Vec<E>) -> Out<S, 
             forwarded.push(event);
             Out::Empty
         }
-        Out::Composed(outs) => {
-            Out::Composed(outs.into_iter().map(|out| take_forwarded(out, forwarded)).collect())
-        }
+        Out::Composed(outs) => Out::Composed(
+            outs.into_iter()
+                .map(|out| take_forwarded(out, forwarded))
+                .collect(),
+        ),
         out => out,
     }
 }
@@ -1475,7 +1480,10 @@ fn spawn_sound_load<State: 'static, Event: Send + 'static>(
         let sound = sound
             .inspect_err(|err| log::error!("Failed to load sound {path}: {err:#}"))
             .ok();
-        if proxy.send_event(FlowEvent::SoundLoaded { path, sound }).is_err() {
+        if proxy
+            .send_event(FlowEvent::SoundLoaded { path, sound })
+            .is_err()
+        {
             log::debug!("Event loop closed before sound delivery");
         }
     };
@@ -1555,9 +1563,13 @@ mod tests {
         let mut forwarded = Vec::new();
         let rest = take_forwarded(out, &mut forwarded);
         assert_eq!(forwarded, [1, 2]);
-        let Out::Composed(rest) = rest else { panic!("structure kept") };
+        let Out::Composed(rest) = rest else {
+            panic!("structure kept")
+        };
         assert!(matches!(rest[0], Out::Empty));
-        let Out::Composed(inner) = &rest[1] else { panic!("nested structure kept") };
+        let Out::Composed(inner) = &rest[1] else {
+            panic!("nested structure kept")
+        };
         assert!(matches!(inner[0], Out::Empty));
         assert!(matches!(inner[1], Out::Configure(_)));
     }

@@ -7,7 +7,14 @@ use wgpu::{
 };
 
 use crate::{
-    context::Context, data_structures::texture::Texture, flow::GraphicsFlow, pick::PickId, pipelines::gui::{Vertex, mk_bind_group, mk_bind_group_layout}, render::{Flat, Render}, resources::texture::load_texture, ui::{Placement, layout::Layout}
+    context::Context,
+    data_structures::texture::Texture,
+    flow::GraphicsFlow,
+    pick::PickId,
+    pipelines::gui::{Vertex, mk_bind_group, mk_bind_group_layout},
+    render::{Flat, Render},
+    resources::texture::load_texture,
+    ui::{Placement, layout::Layout},
 };
 
 pub struct ImageResources {
@@ -148,12 +155,7 @@ pub struct Icon {
 }
 
 /// Build a pixel-space Frame. The shader converts to NDC using the screen_size uniform.
-pub(crate) fn pixels_to_frame(
-    x_px: u32,
-    y_px: u32,
-    width_px: u32,
-    height_px: u32,
-) -> Frame {
+pub(crate) fn pixels_to_frame(x_px: u32, y_px: u32, width_px: u32, height_px: u32) -> Frame {
     Frame {
         start_x: x_px as f32,
         start_y: y_px as f32,
@@ -166,10 +168,7 @@ impl Icon {
     /// Create a new icon from a solid color.
     ///
     /// By default fills its parent; use `.width()`/`.height()` for explicit sizes.
-    pub fn from_color(
-        ctx: &Context,
-        rgba: [u8; 4],
-    ) -> Self {
+    pub fn from_color(ctx: &Context, rgba: [u8; 4]) -> Self {
         let screen_pos = Frame {
             start_x: 0.0,
             start_y: 0.0,
@@ -213,11 +212,7 @@ impl Icon {
     /// Create a new icon from an atlas slot.
     ///
     /// By default fills its parent; use `.width()`/`.height()` for explicit sizes.
-    pub fn new(
-        ctx: &Context,
-        atlas: &Arc<Atlas>,
-        slot: u8,
-    ) -> Self {
+    pub fn new(ctx: &Context, atlas: &Arc<Atlas>, slot: u8) -> Self {
         let screen_pos = Frame {
             start_x: 0.0,
             start_y: 0.0,
@@ -297,7 +292,6 @@ impl Icon {
             ),
         }
     }
-
 }
 
 pub(crate) fn vertices_from_coords(screen_pos: &Frame, tex_coords: &Frame) -> Vec<Vertex> {
@@ -330,7 +324,9 @@ impl Layout for Icon {
         parent_h: u32,
         queue: &wgpu::Queue,
     ) {
-        let (x, y, w, h) = self.placement.resolve(parent_x, parent_y, parent_w, parent_h);
+        let (x, y, w, h) = self
+            .placement
+            .resolve(parent_x, parent_y, parent_w, parent_h);
         self.width_px = w;
         self.height_px = h;
         self.set_position(x, y, queue);
@@ -486,5 +482,4 @@ mod tests {
         // top-left
         assert_eq!(verts[3].position, [0.0, 0.0, 0.0]);
     }
-
 }

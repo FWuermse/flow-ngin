@@ -9,12 +9,18 @@ use instant::Duration;
 use winit::event::WindowEvent;
 
 use crate::{
-    context::Context, data_structures::texture::Texture, flow::{FlowConstructor, GraphicsFlow, Out}, pick::PickId, pipelines::gui::{mk_bind_group, mk_bind_group_layout}, render::{Flat, Render}, ui::{
+    context::Context,
+    data_structures::texture::Texture,
+    flow::{FlowConstructor, GraphicsFlow, Out},
+    pick::PickId,
+    pipelines::gui::{mk_bind_group, mk_bind_group_layout},
+    render::{Flat, Render},
+    ui::{
         HAlign, Placement, VAlign,
         background::{Background, BackgroundTexture},
         image::{Frame, pixels_to_frame, vertices_from_coords},
         layout::{Layout, UIElement},
-    }
+    },
 };
 
 pub fn merge_outs<S, E: Send>(outs: impl Iterator<Item = Out<S, E>>) -> Out<S, E> {
@@ -205,7 +211,9 @@ impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for Container<S, E> {
     fn on_init(&mut self, ctx: &mut Context, state: &mut S) -> Out<S, E> {
         // Resolve own placement against screen dimensions.
         // For nested containers, the parent's Layout::resolve will override afterward.
-        let (x, y, w, h) = self.placement.resolve(0, 0, ctx.config.width, ctx.config.height);
+        let (x, y, w, h) = self
+            .placement
+            .resolve(0, 0, ctx.config.width, ctx.config.height);
         self.x = x;
         self.y = y;
         self.width = w;
@@ -260,7 +268,11 @@ impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for Container<S, E> {
     }
 
     fn on_update(&mut self, ctx: &Context, state: &mut S, dt: Duration) -> Out<S, E> {
-        merge_outs(self.children.iter_mut().map(|c| c.on_update(ctx, state, dt)))
+        merge_outs(
+            self.children
+                .iter_mut()
+                .map(|c| c.on_update(ctx, state, dt)),
+        )
     }
 
     fn on_window_events(&mut self, ctx: &Context, state: &mut S, event: &WindowEvent) -> Out<S, E> {
@@ -268,7 +280,11 @@ impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for Container<S, E> {
             Layout::resolve(self, 0, 0, ctx.config.width, ctx.config.height, &ctx.queue);
             return Out::Empty;
         }
-        merge_outs(self.children.iter_mut().map(|c| c.on_window_events(ctx, state, event)))
+        merge_outs(
+            self.children
+                .iter_mut()
+                .map(|c| c.on_window_events(ctx, state, event)),
+        )
     }
 
     fn on_render<'pass>(&self) -> Render<'_, 'pass> {
@@ -298,8 +314,17 @@ impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for Container<S, E> {
 
 impl<S: 'static, E: Send + 'static> Layout for Container<S, E> {
     /// Resolve the container's position from parent bounds and re-resolve all children.
-    fn resolve(&mut self, parent_x: u32, parent_y: u32, parent_w: u32, parent_h: u32, queue: &wgpu::Queue) {
-        let (x, y, w, h) = self.placement.resolve(parent_x, parent_y, parent_w, parent_h);
+    fn resolve(
+        &mut self,
+        parent_x: u32,
+        parent_y: u32,
+        parent_w: u32,
+        parent_h: u32,
+        queue: &wgpu::Queue,
+    ) {
+        let (x, y, w, h) = self
+            .placement
+            .resolve(parent_x, parent_y, parent_w, parent_h);
         self.x = x;
         self.y = y;
         self.width = w;
@@ -308,7 +333,12 @@ impl<S: 'static, E: Send + 'static> Layout for Container<S, E> {
         // Update the background vertex buffer to match the new absolute position.
         if let Some(bg) = &self.bg_resources {
             let screen_pos = pixels_to_frame(self.x, self.y, self.width, self.height);
-            let full_tex = Frame { start_x: 0.0, start_y: 0.0, end_x: 1.0, end_y: 1.0 };
+            let full_tex = Frame {
+                start_x: 0.0,
+                start_y: 0.0,
+                end_x: 1.0,
+                end_y: 1.0,
+            };
             let vertices = vertices_from_coords(&screen_pos, &full_tex);
             queue.write_buffer(&bg.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
         }

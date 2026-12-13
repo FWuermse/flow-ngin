@@ -9,7 +9,10 @@
 
 use std::ops::Range;
 
-use crate::{data_structures::texture::{self, create_default_sampler}, resources::pick::pick_layout};
+use crate::{
+    data_structures::texture::{self, create_default_sampler},
+    resources::pick::pick_layout,
+};
 
 /// Trait for types that describe their GPU vertex layout.
 pub trait Vertex {

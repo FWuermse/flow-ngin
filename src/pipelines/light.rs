@@ -35,10 +35,13 @@ impl fmt::Debug for LightUpdate {
     }
 }
 
-use crate::{camera::Camera, data_structures::{
-    model::{Model, ModelVertex, Vertex},
-    texture,
-}};
+use crate::{
+    camera::Camera,
+    data_structures::{
+        model::{Model, ModelVertex, Vertex},
+        texture,
+    },
+};
 
 #[derive(Debug)]
 pub struct LightResources {
@@ -50,11 +53,7 @@ pub struct LightResources {
 }
 
 impl LightResources {
-    pub fn new(
-        light_uniform: LightUniform,
-        model: Option<Model>,
-        device: &wgpu::Device,
-    ) -> Self {
+    pub fn new(light_uniform: LightUniform, model: Option<Model>, device: &wgpu::Device) -> Self {
         let light_buffer = mk_buffer(&device, light_uniform);
         let light_bind_group_layout = mk_bind_group_layout(&device);
         let light_bind_group = mk_bind_group(
@@ -132,7 +131,10 @@ pub fn mk_light_pipeline(
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Light Pipeline Layout"),
-        bind_group_layouts: &[Some(camera_bind_group_layout), Some(light_bind_group_layout)],
+        bind_group_layouts: &[
+            Some(camera_bind_group_layout),
+            Some(light_bind_group_layout),
+        ],
         ..Default::default()
     });
     let shader = wgpu::ShaderModuleDescriptor {
@@ -160,7 +162,7 @@ pub fn mk_light_pipeline(
 mod tests {
     use cgmath::Rad;
 
-use super::*;
+    use super::*;
 
     fn light() -> LightUniform {
         LightUniform {
@@ -174,7 +176,7 @@ use super::*;
     #[test]
     fn default_orbit_preserves_height_and_colour() {
         let mut light = light();
-        let camera = &Camera::new([0.0;3], Rad(0.0), Rad(0.0));
+        let camera = &Camera::new([0.0; 3], Rad(0.0), Rad(0.0));
         LightUpdate::default().update(&mut light, camera, Duration::from_secs(45));
         assert!(light.position[0].abs() < 0.0001);
         assert!((light.position[1] - 5.0).abs() < 0.0001);
@@ -191,7 +193,7 @@ use super::*;
             light.color = [elapsed / 10.0, 0.5, 0.25];
         });
         let mut light = light();
-        let camera = &Camera::new([0.0;3], Rad(0.0), Rad(0.0));
+        let camera = &Camera::new([0.0; 3], Rad(0.0), Rad(0.0));
         update.update(&mut light, camera, Duration::from_millis(500));
         update.update(&mut light, camera, Duration::from_millis(1500));
         assert_eq!(light.position, [2.0, 20.0, 30.0]);
@@ -201,7 +203,7 @@ use super::*;
     #[test]
     fn no_op_disables_motion_and_default_can_be_restored() {
         let mut light = light();
-        let camera = &Camera::new([0.0;3], Rad(0.0), Rad(0.0));
+        let camera = &Camera::new([0.0; 3], Rad(0.0), Rad(0.0));
         let mut update = LightUpdate::new(|_, _, _| {});
         update.update(&mut light, camera, Duration::from_secs(45));
         assert_eq!(light.position, [10.0, 5.0, 0.0]);

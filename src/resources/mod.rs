@@ -9,10 +9,12 @@ use crate::{
         model::{self},
         scene_graph::{AnimationClip, ContainerNode, SceneNode, to_scene_node},
         texture::Texture,
-    }, pick::PickId, resources::{
+    },
+    pick::PickId,
+    resources::{
         animation::Keyframes,
         texture::{diffuse_normal_layout, load_binary, load_texture},
-    }
+    },
 };
 
 /**
@@ -21,6 +23,8 @@ use crate::{
 pub mod animation;
 #[cfg(feature = "asset-bundles")]
 mod asset_bundle;
+#[cfg(feature = "asset-bundles")]
+pub mod cpu_mesh;
 pub mod mesh;
 pub mod pick;
 pub mod texture;
@@ -79,7 +83,9 @@ impl std::fmt::Display for LoadErr {
 
 fn asset_extension(path: &str) -> String {
     let path = path.split(['?', '#']).next().unwrap_or(path);
-    let authority = path.split_once("://").map(|(_, rest)| rest)
+    let authority = path
+        .split_once("://")
+        .map(|(_, rest)| rest)
         .or_else(|| path.strip_prefix("//"));
     let path = match authority {
         Some(rest) => rest.find('/').map(|start| &rest[start..]).unwrap_or(""),
@@ -137,8 +143,16 @@ pub(crate) async fn load_asset(
         _ => load_binary(&path).await.map(AssetSource::Bytes),
     };
     match result {
-        Ok(source) => Ok(Asset { path, pick_id, source }),
-        Err(source) => Err(LoadErr { path, pick_id, source }),
+        Ok(source) => Ok(Asset {
+            path,
+            pick_id,
+            source,
+        }),
+        Err(source) => Err(LoadErr {
+            path,
+            pick_id,
+            source,
+        }),
     }
 }
 
@@ -191,7 +205,8 @@ pub async fn load_model_gltf(
 ) -> anyhow::Result<Box<dyn SceneNode + Send>> {
     let id = id.into();
     let (file_name, device, queue) = (file_name.to_owned(), device.clone(), queue.clone());
-    background_load(async move { load_model_gltf_inner(id, &file_name, &device, &queue).await }).await
+    background_load(async move { load_model_gltf_inner(id, &file_name, &device, &queue).await })
+        .await
 }
 
 async fn load_model_gltf_inner(
@@ -302,7 +317,8 @@ async fn load_model_gltf_inner(
                 let diffuse_texture = Texture::from_bytes(
                     device,
                     queue,
-                    &buffer_data[view.buffer().index()][view.offset()..view.offset() + view.length()],
+                    &buffer_data[view.buffer().index()]
+                        [view.offset()..view.offset() + view.length()],
                     file_name,
                     mime_type.split('/').last(),
                     false,
@@ -319,10 +335,8 @@ async fn load_model_gltf_inner(
                 )
                 .await?;
                 diffuse_texture
-            },
-            None => {
-                Texture::from_linear_color(pbr.base_color_factor(), device, queue)
             }
+            None => Texture::from_linear_color(pbr.base_color_factor(), device, queue),
         };
         let normal_texture = if let Some(texture) = material.normal_texture() {
             // TODO: add this as param for Textures
@@ -341,7 +355,8 @@ async fn load_model_gltf_inner(
                     let texture = Texture::from_bytes(
                         device,
                         queue,
-                        &buffer_data[view.buffer().index()][view.offset()..view.offset() + view.length()],
+                        &buffer_data[view.buffer().index()]
+                            [view.offset()..view.offset() + view.length()],
                         file_name,
                         None,
                         true,
@@ -409,8 +424,8 @@ pub(crate) fn mtl_texture_path(spec: &str) -> &str {
         let (option, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         // Options and how many arguments they take; the variadic ones take up to that many numbers
         let (args, variadic) = match option {
-            "-blendu" | "-blendv" | "-boost" | "-bm" | "-cc" | "-clamp" | "-imfchan" | "-texres"
-            | "-type" => (1, false),
+            "-blendu" | "-blendv" | "-boost" | "-bm" | "-cc" | "-clamp" | "-imfchan"
+            | "-texres" | "-type" => (1, false),
             "-mm" => (2, true),
             "-o" | "-s" | "-t" => (3, true),
             _ => return rest,
@@ -427,7 +442,12 @@ pub(crate) fn mtl_texture_path(spec: &str) -> &str {
 }
 
 fn default_material(device: &wgpu::Device, queue: &wgpu::Queue) -> anyhow::Result<model::Material> {
-    diffuse_material(device, queue, "Default", Texture::from_color([210, 210, 210, 255], device, queue))
+    diffuse_material(
+        device,
+        queue,
+        "Default",
+        Texture::from_color([210, 210, 210, 255], device, queue),
+    )
 }
 
 fn diffuse_material(
@@ -461,9 +481,13 @@ pub(crate) fn sprite_model(
         indices: vec![0, 1, 2, 0, 2, 3],
         ..Default::default()
     };
-    let meshes = mesh::load_meshes(&vec![tobj::Model::new(quad, "sprite".into())], "sprite", device)
-        .into_iter()
-        .collect::<Result<_, _>>()?;
+    let meshes = mesh::load_meshes(
+        &vec![tobj::Model::new(quad, "sprite".into())],
+        "sprite",
+        device,
+    )
+    .into_iter()
+    .collect::<Result<_, _>>()?;
     let materials = vec![diffuse_material(device, queue, "sprite", texture)?];
     Ok(model::Model { meshes, materials })
 }

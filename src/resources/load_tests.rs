@@ -29,7 +29,11 @@ async fn asset_work_does_not_block_the_calling_thread() {
 fn obj_meshes_without_usemtl_use_the_first_material() {
     // Blender omits `usemtl` for single-material meshes (e.g. log.obj)
     assert_eq!(obj_material_index(None, 1), 0);
-    assert_eq!(obj_material_index(None, 0), 0, "no MTL materials → default at index 0");
+    assert_eq!(
+        obj_material_index(None, 0),
+        0,
+        "no MTL materials → default at index 0"
+    );
     assert_eq!(obj_material_index(Some(1), 2), 1);
     assert_eq!(obj_material_index(Some(5), 2), 2, "unknown index → default");
 }
@@ -73,7 +77,11 @@ async fn loads_owned_assets_and_preserves_errors() {
         audio: crate::audio::Decoder::default(),
     };
     let path = "cube.obj";
-    let Asset { path: returned, pick_id, source } = load_asset(path.into(), PickId(1), gpu()).await.unwrap();
+    let Asset {
+        path: returned,
+        pick_id,
+        source,
+    } = load_asset(path.into(), PickId(1), gpu()).await.unwrap();
     assert_eq!(returned, path);
     assert_eq!(pick_id, PickId(1));
     assert!(matches!(source, AssetSource::Model(_)));
@@ -84,7 +92,12 @@ async fn loads_owned_assets_and_preserves_errors() {
         load_asset(path.into(), PickId(42), gpu()),
     );
     for (result, id) in [(first, PickId(41)), (second, PickId(42))] {
-        let Asset { path: returned, pick_id, source: AssetSource::Scene(scene) } = result.unwrap() else {
+        let Asset {
+            path: returned,
+            pick_id,
+            source: AssetSource::Scene(scene),
+        } = result.unwrap()
+        else {
             panic!("expected scene")
         };
         assert_eq!(returned, path);
@@ -99,10 +112,20 @@ async fn loads_owned_assets_and_preserves_errors() {
         load_asset(path.into(), PickId(1), gpu()),
         load_asset(path.into(), PickId(2), gpu()),
     );
-    let Asset { path: returned, pick_id, source: AssetSource::Bytes(mut first) } = first.unwrap() else {
+    let Asset {
+        path: returned,
+        pick_id,
+        source: AssetSource::Bytes(mut first),
+    } = first.unwrap()
+    else {
         panic!("expected bytes")
     };
-    let Asset { pick_id: second_id, source: AssetSource::Bytes(second), .. } = second.unwrap() else {
+    let Asset {
+        pick_id: second_id,
+        source: AssetSource::Bytes(second),
+        ..
+    } = second.unwrap()
+    else {
         panic!("expected bytes")
     };
     assert_eq!(returned, path);
@@ -126,7 +149,11 @@ async fn loads_owned_assets_and_preserves_errors() {
     glb.extend(b"JSON");
     glb.extend(json);
     std::fs::write(&glb_path, glb).unwrap();
-    let Asset { path: returned, pick_id, source: AssetSource::Scene(scene) } = load_asset(glb_path.clone(), PickId(43), gpu())
+    let Asset {
+        path: returned,
+        pick_id,
+        source: AssetSource::Scene(scene),
+    } = load_asset(glb_path.clone(), PickId(43), gpu())
         .await
         .unwrap()
     else {
@@ -155,8 +182,11 @@ async fn loads_owned_assets_and_preserves_errors() {
         std::io::ErrorKind::NotFound
     );
     std::fs::write(&missing, b"retry").unwrap();
-    let Asset { path: returned, pick_id, source: AssetSource::Bytes(bytes) } =
-        load_asset(missing.clone(), PickId(3), gpu()).await.unwrap()
+    let Asset {
+        path: returned,
+        pick_id,
+        source: AssetSource::Bytes(bytes),
+    } = load_asset(missing.clone(), PickId(3), gpu()).await.unwrap()
     else {
         panic!("expected bytes")
     };
@@ -189,16 +219,33 @@ async fn loads_owned_assets_and_preserves_errors() {
         error.source.downcast_ref::<tobj::LoadError>(),
         Some(tobj::LoadError::OpenFileFailed)
     ));
-    let assets = load_assets(vec![
-        ("cube.obj".into(), PickId(1)),
-        (glb_path.clone(), PickId(51)),
-        ("metal.gltf".into(), PickId(52)),
-        ("metal.gltf".into(), PickId(53)),
-        ("metal.bin".into(), PickId(2)),
-        ("metal.bin".into(), PickId(3)),
-    ], gpu()).await.unwrap();
-    assert_eq!(assets.iter().map(|asset| asset.path.as_str()).collect::<Vec<_>>(),
-        ["cube.obj", glb_path.as_str(), "metal.gltf", "metal.gltf", "metal.bin", "metal.bin"]);
+    let assets = load_assets(
+        vec![
+            ("cube.obj".into(), PickId(1)),
+            (glb_path.clone(), PickId(51)),
+            ("metal.gltf".into(), PickId(52)),
+            ("metal.gltf".into(), PickId(53)),
+            ("metal.bin".into(), PickId(2)),
+            ("metal.bin".into(), PickId(3)),
+        ],
+        gpu(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        assets
+            .iter()
+            .map(|asset| asset.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "cube.obj",
+            glb_path.as_str(),
+            "metal.gltf",
+            "metal.gltf",
+            "metal.bin",
+            "metal.bin"
+        ]
+    );
     let mut byte_assets = Vec::new();
     for (index, asset) in assets.into_iter().enumerate() {
         assert_eq!(asset.pick_id, PickId([1, 51, 52, 53, 2, 3][index]));
@@ -207,7 +254,11 @@ async fn loads_owned_assets_and_preserves_errors() {
             AssetSource::Scene(scene) => {
                 let renders = scene.get_renders();
                 assert!(!renders.is_empty());
-                assert!(renders.iter().all(|render| render.id == PickId(50 + index as u32)));
+                assert!(
+                    renders
+                        .iter()
+                        .all(|render| render.id == PickId(50 + index as u32))
+                );
             }
             AssetSource::Bytes(bytes) => byte_assets.push(bytes),
             #[cfg(feature = "audio")]
@@ -220,16 +271,30 @@ async fn loads_owned_assets_and_preserves_errors() {
     assert_ne!(byte_assets[0], byte_assets[1]);
 
     let absent = dir.join("absent.bin").to_str().unwrap().to_owned();
-    let Err(errors) = load_assets(vec![
-        (absent.clone(), PickId(1)),
-        ("cube.obj".into(), PickId(2)),
-        (broken.clone(), PickId(3)),
-        (absent.clone(), PickId(4)),
-    ], gpu()).await else { panic!("expected all errors") };
-    assert_eq!(errors.iter().map(|error| error.path.as_str()).collect::<Vec<_>>(),
-        [absent.as_str(), broken.as_str(), absent.as_str()]);
-    assert_eq!(errors.iter().map(|error| error.pick_id).collect::<Vec<_>>(),
-        [PickId(1), PickId(3), PickId(4)]);
+    let Err(errors) = load_assets(
+        vec![
+            (absent.clone(), PickId(1)),
+            ("cube.obj".into(), PickId(2)),
+            (broken.clone(), PickId(3)),
+            (absent.clone(), PickId(4)),
+        ],
+        gpu(),
+    )
+    .await
+    else {
+        panic!("expected all errors")
+    };
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.path.as_str())
+            .collect::<Vec<_>>(),
+        [absent.as_str(), broken.as_str(), absent.as_str()]
+    );
+    assert_eq!(
+        errors.iter().map(|error| error.pick_id).collect::<Vec<_>>(),
+        [PickId(1), PickId(3), PickId(4)]
+    );
     assert!(errors[0].source.downcast_ref::<std::io::Error>().is_some());
     assert!(load_assets(vec![], gpu()).await.unwrap().is_empty());
 

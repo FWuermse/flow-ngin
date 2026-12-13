@@ -1,9 +1,12 @@
 use wgpu::{BindGroupLayout, PipelineLayout, ShaderModule};
 
-use crate::{data_structures::{
-    instance::InstanceRaw,
-    model::{self, Vertex},
-}, resources::pick::pick_layout};
+use crate::{
+    data_structures::{
+        instance::InstanceRaw,
+        model::{self, Vertex},
+    },
+    resources::pick::pick_layout,
+};
 
 fn pick_render_pipeline_layout(
     device: &wgpu::Device,

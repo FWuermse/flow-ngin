@@ -71,16 +71,14 @@ pub fn load_pick_texture(id: PickId, device: &wgpu::Device) -> wgpu::BindGroup {
 
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         layout: &texture_bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &pick_buffer,
-                    offset: 0,
-                    size: None,
-                }),
-            },
-        ],
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &pick_buffer,
+                offset: 0,
+                size: None,
+            }),
+        }],
         label: Some("GUI pick bind_group"),
     })
 }

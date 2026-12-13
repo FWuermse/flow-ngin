@@ -15,10 +15,10 @@
 use std::time::Duration;
 
 use anyhow::anyhow;
+use cgmath::Point3;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen_futures::JsFuture;
-use cgmath::Point3;
 use web_sys::{
     AudioBuffer, AudioBufferSourceNode, AudioContext, AudioContextState, AudioNode,
     AudioScheduledSourceNode, ChannelCountMode, DistanceModelType, GainNode, PannerNode,
@@ -50,11 +50,12 @@ impl Decoder {
     /// Decodes any format the browser supports (wav, mp3, ogg except on older
     /// Safari, flac, …).
     pub async fn decode(&self, bytes: Vec<u8>) -> anyhow::Result<Sound> {
-        let context = self.context.as_ref().ok_or_else(|| anyhow!("Web Audio is not available"))?;
+        let context = self
+            .context
+            .as_ref()
+            .ok_or_else(|| anyhow!("Web Audio is not available"))?;
         let array = js_sys::Uint8Array::from(bytes.as_slice());
-        let promise = context
-            .decode_audio_data(&array.buffer())
-            .map_err(js_err)?;
+        let promise = context.decode_audio_data(&array.buffer()).map_err(js_err)?;
         let buffer = JsFuture::from(promise)
             .await
             .map_err(js_err)?
@@ -201,13 +202,19 @@ impl Output {
         panner.position_x().set_value(e.position.x);
         panner.position_y().set_value(e.position.y);
         panner.position_z().set_value(e.position.z);
-        panner.connect_with_audio_node(&self.master).map_err(js_err)?;
+        panner
+            .connect_with_audio_node(&self.master)
+            .map_err(js_err)?;
         Ok(panner)
     }
 
     fn voice(&self, sound: &Sound, settings: PlaySettings) -> anyhow::Result<Voice> {
         let gain = self.context.create_gain().map_err(js_err)?;
-        let panner = settings.spatial.as_ref().map(|e| self.panner(e)).transpose()?;
+        let panner = settings
+            .spatial
+            .as_ref()
+            .map(|e| self.panner(e))
+            .transpose()?;
         let next: &AudioNode = match &panner {
             Some(panner) => panner,
             None => &self.master,
@@ -228,7 +235,9 @@ impl Output {
                     .map_err(js_err)?;
             }
             None => {
-                param.set_value_at_time(settings.volume, now).map_err(js_err)?;
+                param
+                    .set_value_at_time(settings.volume, now)
+                    .map_err(js_err)?;
             }
         }
         let mut voice = Voice {
@@ -261,7 +270,9 @@ impl Output {
         source.set_buffer(Some(&voice.buffer));
         source.set_loop(voice.looped);
         source.playback_rate().set_value(voice.speed);
-        source.connect_with_audio_node(&voice.gain).map_err(js_err)?;
+        source
+            .connect_with_audio_node(&voice.gain)
+            .map_err(js_err)?;
         source
             .start_with_when_and_grain_offset(0.0, voice.offset)
             .map_err(js_err)?;
@@ -361,16 +372,29 @@ impl Output {
         let listener = self.context.listener();
         let (p, f, u) = (pose.position, pose.forward, pose.up);
         listener.set_position(p.x as f64, p.y as f64, p.z as f64);
-        listener.set_orientation(f.x as f64, f.y as f64, f.z as f64, u.x as f64, u.y as f64, u.z as f64);
+        listener.set_orientation(
+            f.x as f64, f.y as f64, f.z as f64, u.x as f64, u.y as f64, u.z as f64,
+        );
     }
 
     /// Moves a spatial voice smoothly.
-    pub(super) fn set_position(&self, voice: &mut Voice, position: Point3<f32>, _pose: &ListenerPose) {
+    pub(super) fn set_position(
+        &self,
+        voice: &mut Voice,
+        position: Point3<f32>,
+        _pose: &ListenerPose,
+    ) {
         let Some(panner) = &voice.panner else { return };
         let now = self.context.current_time();
-        let _ = panner.position_x().set_target_at_time(position.x, now, MOVE_SMOOTHING);
-        let _ = panner.position_y().set_target_at_time(position.y, now, MOVE_SMOOTHING);
-        let _ = panner.position_z().set_target_at_time(position.z, now, MOVE_SMOOTHING);
+        let _ = panner
+            .position_x()
+            .set_target_at_time(position.x, now, MOVE_SMOOTHING);
+        let _ = panner
+            .position_y()
+            .set_target_at_time(position.y, now, MOVE_SMOOTHING);
+        let _ = panner
+            .position_z()
+            .set_target_at_time(position.z, now, MOVE_SMOOTHING);
     }
 
     /// The browser recomputes panning itself when the listener moves.

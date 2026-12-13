@@ -141,7 +141,11 @@ fn triangle_dirs(
 }
 
 /// Gram-Schmidt orthogonalizes the accumulated tangent against the normal and writes the result.
-fn finish_tangent(vert: &mut model::ModelVertex, t: cgmath::Vector3<f32>, t2: cgmath::Vector3<f32>) {
+fn finish_tangent(
+    vert: &mut model::ModelVertex,
+    t: cgmath::Vector3<f32>,
+    t2: cgmath::Vector3<f32>,
+) {
     let n: cgmath::Vector3<f32> = vert.normal.into();
     let tangent_xyz = (t - n * n.dot(t)).normalize();
 
@@ -242,8 +246,16 @@ mod tests {
         ];
         compute_tangents(&mut verts, &[0, 1, 2, 0, 2, 3]);
         for v in &verts {
-            assert!((v.tangent[0] - 1.0).abs() < 1e-5, "tangent should follow +u (+X), got {:?}", v.tangent);
-            assert!((v.bitangent[1] - 1.0).abs() < 1e-5, "bitangent should point up (+Y), got {:?}", v.bitangent);
+            assert!(
+                (v.tangent[0] - 1.0).abs() < 1e-5,
+                "tangent should follow +u (+X), got {:?}",
+                v.tangent
+            );
+            assert!(
+                (v.bitangent[1] - 1.0).abs() < 1e-5,
+                "bitangent should point up (+Y), got {:?}",
+                v.bitangent
+            );
         }
     }
 
@@ -259,7 +271,11 @@ mod tests {
         compute_tangents(&mut verts, &indices);
         // Should fall back to NaN guard: tangent=[1,0,0], bitangent=[0,1,0]
         for v in &verts {
-            assert_eq!(v.tangent, [1.0, 0.0, 0.0], "degenerate UVs should use fallback tangent");
+            assert_eq!(
+                v.tangent,
+                [1.0, 0.0, 0.0],
+                "degenerate UVs should use fallback tangent"
+            );
             assert_eq!(
                 v.bitangent,
                 [0.0, 1.0, 0.0],
@@ -270,9 +286,7 @@ mod tests {
 
     #[test]
     fn empty_indices_produces_no_tangents() {
-        let mut verts = vec![
-            make_vertex([0.0, 0.0, 0.0], [0.0, 0.0], [0.0, 1.0, 0.0]),
-        ];
+        let mut verts = vec![make_vertex([0.0, 0.0, 0.0], [0.0, 0.0], [0.0, 1.0, 0.0])];
         compute_tangents(&mut verts, &[]);
         // No triangles processed → zero tangent accumulator → NaN fallback
         assert_eq!(verts[0].tangent, [1.0, 0.0, 0.0]);
@@ -298,9 +312,14 @@ mod tests {
             for x in 0..n {
                 let (fx, fz) = (x as f32, z as f32);
                 let h = (fx * 0.7).sin() + (fz * 0.4).cos();
-                let normal = cgmath::Vector3::new(-0.7 * (fx * 0.7).cos(), 1.0, 0.4 * (fz * 0.4).sin())
-                    .normalize();
-                verts.push(make_vertex([fx, h, fz], [fx / n as f32, fz / n as f32], normal.into()));
+                let normal =
+                    cgmath::Vector3::new(-0.7 * (fx * 0.7).cos(), 1.0, 0.4 * (fz * 0.4).sin())
+                        .normalize();
+                verts.push(make_vertex(
+                    [fx, h, fz],
+                    [fx / n as f32, fz / n as f32],
+                    normal.into(),
+                ));
             }
         }
         let mut indices = Vec::new();
@@ -326,7 +345,9 @@ mod tests {
             v.bitangent = sentinel;
         }
         // Targets: vertices in the 3x3 block at (2..5, 2..5).
-        let targets: Vec<u32> = (2..5).flat_map(|z| (2..5).map(move |x| z * n + x)).collect();
+        let targets: Vec<u32> = (2..5)
+            .flat_map(|z| (2..5).map(move |x| z * n + x))
+            .collect();
         // Triangles of the quads around that block (a superset is fine).
         let mut tris = Vec::new();
         for z in 1..5 {
@@ -340,8 +361,14 @@ mod tests {
         for (i, (p, f)) in partial.iter().zip(&full).enumerate() {
             if targets.contains(&(i as u32)) {
                 for k in 0..3 {
-                    assert!((p.tangent[k] - f.tangent[k]).abs() < 1e-5, "tangent mismatch at {i}");
-                    assert!((p.bitangent[k] - f.bitangent[k]).abs() < 1e-5, "bitangent mismatch at {i}");
+                    assert!(
+                        (p.tangent[k] - f.tangent[k]).abs() < 1e-5,
+                        "tangent mismatch at {i}"
+                    );
+                    assert!(
+                        (p.bitangent[k] - f.bitangent[k]).abs() < 1e-5,
+                        "bitangent mismatch at {i}"
+                    );
                 }
             } else {
                 assert_eq!(p.tangent, sentinel, "vertex {i} should be untouched");

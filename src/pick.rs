@@ -293,7 +293,9 @@ pub(crate) fn draw_to_pick_buffer<State, Event: Send>(
         let id = async_runtime.block_on(future_id);
         // TODO: eventually filter for default ID and return empty flow_ids.
         // `on_click` should not listen to default ID (Should rather listen to mouse events directly in that case)
-        return translation.get(&PickId(id)).map(|flow_ids| (id, flow_ids.clone()));
+        return translation
+            .get(&PickId(id))
+            .map(|flow_ids| (id, flow_ids.clone()));
     }
 }
 
@@ -346,7 +348,9 @@ async fn read_texture_buffer(
         .unwrap();
     rx.receive().await.unwrap().unwrap();
 
-    let data = buffer_slice.get_mapped_range().expect("GPU readback buffer must be mapped");
+    let data = buffer_slice
+        .get_mapped_range()
+        .expect("GPU readback buffer must be mapped");
     // [(0, 0, 0, 0), (0`, 255, 0, 255), (0, 0, 0, 0),
     // (0, 0, 0, 0), (0, 255, 0, 255), (0, 0, 0, 0)]
     let rgba_u32 = pick_id_from_buffer(
@@ -406,7 +410,10 @@ mod tests {
     fn pick_id_from_buffer_exact_boundary() {
         // Exactly enough data: 2 pixels = 8 bytes, width=2
         // Reading pixel at (1,0): pick_index=4, need bytes 4,5,6,7
-        let data: Vec<u8> = vec![0; 4].into_iter().chain(vec![0xAB, 0xCD, 0xEF, 0x12]).collect();
+        let data: Vec<u8> = vec![0; 4]
+            .into_iter()
+            .chain(vec![0xAB, 0xCD, 0xEF, 0x12])
+            .collect();
         let id = pick_id_from_buffer(&data, 2, 1.0, 1.0, 1.0, 0.0);
         assert_eq!(id, 0x12EFCDAB);
     }
@@ -417,6 +424,9 @@ mod tests {
         let mut data: Vec<u8> = vec![0; 16];
         data[0] = 42;
         let id = pick_id_from_buffer(&data, 2, 1.0, 1.0, -1.0, 0.0);
-        assert_eq!(id, 0, "negative mouse coords must return 0, not read pixel (0,0)");
+        assert_eq!(
+            id, 0,
+            "negative mouse coords must return 0, not read pixel (0,0)"
+        );
     }
 }

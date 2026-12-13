@@ -27,14 +27,14 @@ pub mod flow;
 mod loading;
 pub mod pick;
 pub mod pipelines;
-pub mod resources;
 pub mod render;
+pub mod resources;
 #[cfg(feature = "ui")]
 pub mod ui;
 
 // Re-exports commonly used types for convenience in downstream code.
-pub use winit::dpi::PhysicalPosition;
 pub use cgmath::*;
+pub use wgpu::*;
+pub use winit::dpi::PhysicalPosition;
 pub use winit::event::DeviceEvent;
 pub use winit::event::WindowEvent;
-pub use wgpu::*;

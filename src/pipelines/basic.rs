@@ -3,7 +3,14 @@
 //! This is the primary pipeline for rendering opaque objects. It combines
 //! diffuse textures and normal maps for per-pixel lighting calculations.
 
-use crate::{data_structures::{instance::InstanceRaw, model::{self, Vertex}, texture::Texture}, resources::texture::diffuse_normal_layout};
+use crate::{
+    data_structures::{
+        instance::InstanceRaw,
+        model::{self, Vertex},
+        texture::Texture,
+    },
+    resources::texture::diffuse_normal_layout,
+};
 
 /// Create the basic lighting pipeline for opaque 3D objects.
 ///
@@ -18,17 +25,15 @@ pub fn mk_basic_pipeline(
     camera_bind_group_layout: &wgpu::BindGroupLayout,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
-    let render_pipeline_layout =
-        device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Render Pipeline Layout"),
-                bind_group_layouts: &[
-                    Some(&diffuse_normal_layout(&device)),
-                    Some(&camera_bind_group_layout),
-                    Some(&light_bind_group_layout),
-                ],
-                ..Default::default()
-            });
+    let render_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Render Pipeline Layout"),
+        bind_group_layouts: &[
+            Some(&diffuse_normal_layout(&device)),
+            Some(&camera_bind_group_layout),
+            Some(&light_bind_group_layout),
+        ],
+        ..Default::default()
+    });
 
     let shader = wgpu::ShaderModuleDescriptor {
         label: Some("Normal Shader"),

@@ -68,7 +68,12 @@ impl Texture {
         }
     }
 
-    pub fn create_depth_texture(device: &wgpu::Device, size: [u32; 2], label: &str, sample_count: u32) -> Self {
+    pub fn create_depth_texture(
+        device: &wgpu::Device,
+        size: [u32; 2],
+        label: &str,
+        sample_count: u32,
+    ) -> Self {
         let size = wgpu::Extent3d {
             width: size[0].max(1),
             height: size[1].max(1),
@@ -237,13 +242,25 @@ impl Texture {
         tex
     }
 
-    pub fn from_linear_color(rgba: [f32; 4], device: &wgpu::Device, queue: &wgpu::Queue) -> Texture {
+    pub fn from_linear_color(
+        rgba: [f32; 4],
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Texture {
         let unorm = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
         let srgb = |c: f32| {
             let c = c.clamp(0.0, 1.0);
-            unorm(if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 })
+            unorm(if c <= 0.0031308 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            })
         };
-        Self::from_color([srgb(rgba[0]), srgb(rgba[1]), srgb(rgba[2]), unorm(rgba[3])], device, queue)
+        Self::from_color(
+            [srgb(rgba[0]), srgb(rgba[1]), srgb(rgba[2]), unorm(rgba[3])],
+            device,
+            queue,
+        )
     }
 
     /// Overwrite a 1×1 solid-colour texture with a new RGBA value.

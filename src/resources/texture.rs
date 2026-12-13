@@ -50,7 +50,9 @@ pub fn format_url(file_name: &str) -> reqwest::Url {
 #[cfg(target_arch = "wasm32")]
 fn try_format_url(file_name: &str) -> anyhow::Result<reqwest::Url> {
     let window = web_sys::window().ok_or_else(|| anyhow::anyhow!("No browser window"))?;
-    let origin = window.location().origin()
+    let origin = window
+        .location()
+        .origin()
         .map_err(|error| anyhow::anyhow!("Cannot read origin: {error:?}"))?;
     let base = reqwest::Url::parse(&format!("{origin}/assets/"))?;
     Ok(base.join(file_name)?)
@@ -65,9 +67,7 @@ pub async fn load_string(file_name: &str) -> anyhow::Result<String> {
     #[cfg(not(target_arch = "wasm32"))]
     let txt = {
         // TODO: pass env for absolute path from lib caller
-        let path = std::path::Path::new("./")
-            .join("assets")
-            .join(file_name);
+        let path = std::path::Path::new("./").join("assets").join(file_name);
         tokio::fs::read_to_string(path).await?
     };
 
@@ -78,15 +78,18 @@ pub async fn load_binary(file_name: &str) -> anyhow::Result<Vec<u8>> {
     #[cfg(target_arch = "wasm32")]
     let data = {
         let url = try_format_url(file_name)?;
-        reqwest::get(url).await?.error_for_status()?.bytes().await?.to_vec()
+        reqwest::get(url)
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?
+            .to_vec()
     };
     #[cfg(not(target_arch = "wasm32"))]
     // TODO make async
     let data = {
         // TODO: pass env for absolute path from lib caller
-        let path = std::path::Path::new("./")
-            .join("assets")
-            .join(file_name);
+        let path = std::path::Path::new("./").join("assets").join(file_name);
         tokio::fs::read(path).await?
     };
 
@@ -105,7 +108,12 @@ pub async fn load_texture(
     super::background_load(async move {
         let data = load_binary(&file_name).await?;
         texture::Texture::from_bytes(
-            &device, &queue, &data, &file_name, format.as_deref(), is_normal_map,
+            &device,
+            &queue,
+            &data,
+            &file_name,
+            format.as_deref(),
+            is_normal_map,
         )
     })
     .await
@@ -142,7 +150,12 @@ pub async fn load_textures(
     // We rather use a default normal map when none is passed instead of changing the pipeline
     let mut materials = Vec::new();
     for m in obj_materials? {
-        let diffuse_texture = match m.diffuse_texture.as_deref().map(super::mtl_texture_path).filter(|s| !s.is_empty()) {
+        let diffuse_texture = match m
+            .diffuse_texture
+            .as_deref()
+            .map(super::mtl_texture_path)
+            .filter(|s| !s.is_empty())
+        {
             Some(m_diffuse_texture) => {
                 load_texture(m_diffuse_texture, false, device, queue, None).await?
             }
@@ -151,23 +164,33 @@ pub async fn load_textures(
                 texture::Texture::from_linear_color([r, g, b, 1.0], device, queue)
             }
         };
-        let normal_texture = match m.normal_texture.as_deref().map(super::mtl_texture_path).filter(|s| !s.is_empty()) {
+        let normal_texture = match m
+            .normal_texture
+            .as_deref()
+            .map(super::mtl_texture_path)
+            .filter(|s| !s.is_empty())
+        {
             Some(m_normal_texture) => {
                 load_texture(m_normal_texture, true, device, queue, None).await?
             }
             None => texture::Texture::create_default_normal_map(1, 1, device, queue),
         };
-        let material =
-            match model::Material::new(device, &m.name, diffuse_texture, normal_texture, layout) {
-                Ok(material) => material,
-                Err(error) => {
-                    log::warn!(
-                        "Failed to create material for mtl ({}) in obj ({file_name}), using default: {error:#}",
-                        m.name
-                    );
-                    super::default_material(device, queue)?
-                }
-            };
+        let material = match model::Material::new(
+            device,
+            &m.name,
+            diffuse_texture,
+            normal_texture,
+            layout,
+        ) {
+            Ok(material) => material,
+            Err(error) => {
+                log::warn!(
+                    "Failed to create material for mtl ({}) in obj ({file_name}), using default: {error:#}",
+                    m.name
+                );
+                super::default_material(device, queue)?
+            }
+        };
         materials.push(material);
     }
     Ok((materials, models))
