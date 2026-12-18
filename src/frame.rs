@@ -37,13 +37,55 @@ pub struct RunConfig {
     /// Limits to ask for instead of the engine's defaults (the WebGL2 limits on GL, wgpu's
     /// defaults elsewhere), within what the adapter supports.
     pub required_limits: Option<wgpu::Limits>,
+    /// Opt in to experimental mesh pipelines where the adapter supports them.
+    /// wgpu 30 compiles WGSL mesh shaders only on Vulkan. For Metal and DX12, request
+    /// `PASSTHROUGH_SHADERS` as well and supply native shaders for the selected backend.
+    /// Check `Context::features()` for `EXPERIMENTAL_MESH_SHADER` before using the pipeline.
+    pub mesh_shaders: wgpu::ExperimentalFeatures,
 }
 
 impl RunConfig {
-    /// The features to request from an adapter that has `available`: every required one (or an
-    /// error naming those it lacks) and the optional ones it has. Experimental features (wgpu's
-    /// `all_experimental_mask`) are never requested: the engine doesn't enable them.
-    pub(crate) fn features_for(&self, available: wgpu::Features) -> anyhow::Result<wgpu::Features> {
+    pub(crate) fn device_descriptor(
+        &self,
+        backend: wgpu::Backend,
+        available: wgpu::Features,
+        limits: wgpu::Limits,
+    ) -> anyhow::Result<wgpu::DeviceDescriptor<'static>> {
+        let required_limits = self.required_limits.clone().unwrap_or_else(|| match backend {
+            wgpu::Backend::Gl => wgpu::Limits::downlevel_webgl2_defaults(),
+            _ => wgpu::Limits::default(),
+        });
+        let mut descriptor = wgpu::DeviceDescriptor {
+            required_features: self.features_for(available)?,
+            required_limits: required_limits.using_resolution(limits.clone()),
+            ..Default::default()
+        };
+        if !self.mesh_shaders.is_enabled() {
+            return Ok(descriptor);
+        }
+
+        let mesh = wgpu::Features::EXPERIMENTAL_MESH_SHADER;
+        let passthrough = descriptor
+            .required_features
+            .contains(wgpu::Features::PASSTHROUGH_SHADERS);
+        let mesh_limits = descriptor
+            .required_limits
+            .clone()
+            .using_recommended_minimum_mesh_shader_values()
+            .or_better_values_from(&descriptor.required_limits);
+        if !available.contains(mesh) || !mesh_limits.check_limits(&limits) {
+            log::warn!("Mesh shaders unavailable on {backend:?} with the requested limits");
+        } else if backend != wgpu::Backend::Vulkan && !passthrough {
+            log::warn!("Mesh shaders on {backend:?} require native passthrough shaders");
+        } else {
+            descriptor.required_features |= mesh;
+            descriptor.required_limits = mesh_limits;
+            descriptor.experimental_features = self.mesh_shaders;
+        }
+        Ok(descriptor)
+    }
+
+    fn features_for(&self, available: wgpu::Features) -> anyhow::Result<wgpu::Features> {
         let experimental = wgpu::Features::all_experimental_mask();
         let unsupported = self.required_features & experimental;
         if !unsupported.is_empty() {
@@ -127,6 +169,7 @@ pub struct SceneTargets {
 /// first time they are needed.
 #[derive(Debug, Default)]
 pub(crate) struct FrameState {
+    pub temporal: Option<crate::temporal::Temporal>,
     pub frame_index: u64,
     pub previous_view_proj: Option<Matrix4<f32>>,
     /// Whether the backend can sample multisampled depth (not on GL).
@@ -220,6 +263,7 @@ impl FrameState {
                 sampler: None,
             }
         };
+        self.temporal = None;
         self.scene = Some([make("scene colour A"), make("scene colour B")]);
         self.previous_valid = false;
     }
@@ -291,6 +335,9 @@ impl FrameState {
     /// Ends the frame: counts it, keeps its matrix, and swaps the scene textures.
     pub fn finish(&mut self, view_proj: Matrix4<f32>) {
         self.frame_index += 1;
+        if let Some(t) = &mut self.temporal {
+            t.valid = true;
+        }
         self.previous_view_proj = Some(view_proj);
         if self.scene.is_some() {
             self.current = 1 - self.current;
@@ -423,7 +470,7 @@ mod tests {
             required_features: wgpu::Features::DEPTH_CLIP_CONTROL,
             optional_features: wgpu::Features::TIMESTAMP_QUERY
                 | wgpu::Features::INDIRECT_FIRST_INSTANCE,
-            required_limits: None,
+            ..Default::default()
         };
         let available =
             wgpu::Features::DEPTH_CLIP_CONTROL | wgpu::Features::INDIRECT_FIRST_INSTANCE;
@@ -458,6 +505,36 @@ mod tests {
             ..RunConfig::default()
         };
         assert!(experimental.features_for(wgpu::Features::all()).is_err());
+    }
+
+    #[test]
+    fn mesh_pipelines_need_a_shader_path_and_sufficient_limits() {
+        use wgpu::{Backend, Features, Limits};
+
+        let mesh = Features::EXPERIMENTAL_MESH_SHADER;
+        let native = Features::PASSTHROUGH_SHADERS;
+        let limits = Limits::default().using_recommended_minimum_mesh_shader_values();
+        let mut config = RunConfig {
+            // SAFETY: this test only inspects descriptors and never creates a device.
+            mesh_shaders: unsafe { wgpu::ExperimentalFeatures::enabled() },
+            ..Default::default()
+        };
+        let check = |config: &RunConfig, backend, available, limits, enabled: bool| {
+            let desc = config.device_descriptor(backend, available, limits).unwrap();
+            assert_eq!(desc.required_features.contains(mesh), enabled);
+            assert_eq!(desc.experimental_features.is_enabled(), enabled);
+        };
+        check(&RunConfig::default(), Backend::Vulkan, mesh, limits.clone(), false);
+        check(&config, Backend::Vulkan, mesh, limits.clone(), true);
+        check(&config, Backend::Vulkan, mesh, Limits::default(), false);
+        check(&config, Backend::BrowserWebGpu, native, limits.clone(), false);
+        for backend in [Backend::Metal, Backend::Dx12] {
+            config.optional_features = Features::empty();
+            check(&config, backend, mesh | native, limits.clone(), false);
+            config.optional_features = native;
+            check(&config, backend, mesh, limits.clone(), false);
+            check(&config, backend, mesh | native, limits.clone(), true);
+        }
     }
 
     #[test]

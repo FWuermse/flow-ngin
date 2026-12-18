@@ -14,5 +14,4 @@ pub mod collision;
 pub mod instance;
 pub mod model;
 pub mod scene_graph;
-pub mod terrain;
 pub mod texture;

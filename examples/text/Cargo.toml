@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 flow-ngin = { path = "../../", features = ["ui"] }
-wgpu = "30.0.1"
+wgpu = "30.0.2"
 
 [[bin]]
 name = "text"

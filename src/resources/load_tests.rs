@@ -1,3 +1,4 @@
+use super::obj::obj_material_index;
 use super::*;
 use crate::context::InitContext;
 

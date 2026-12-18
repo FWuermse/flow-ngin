@@ -21,7 +21,7 @@ fn anti_aliased_render_should_differ_from_non_aa() {
     };
     use wgpu::Color;
 
-    use crate::common::test_utils::{to_rgba, FrameCounter};
+    use crate::common::test_utils::{FrameCounter, to_rgba};
 
     struct AAComparisonFlow {
         model: BuildingBlocks,
@@ -82,7 +82,9 @@ fn anti_aliased_render_should_differ_from_non_aa() {
 
             // frame >= 2: rendered with MSAA and compare against baseline.
             let baseline = self.baseline.borrow();
-            let baseline = baseline.as_ref().expect("baseline should be captured by now");
+            let baseline = baseline
+                .as_ref()
+                .expect("baseline should be captured by now");
 
             // Save both images for visual comparison.
             baseline
@@ -91,7 +93,9 @@ fn anti_aliased_render_should_differ_from_non_aa() {
             actual
                 .save("tests/fixtures/aa_on.png")
                 .expect("failed to save AA image");
-            eprintln!("Saved tests/fixtures/aa_off.png (no AA) and tests/fixtures/aa_on.png (MSAA 4×)");
+            eprintln!(
+                "Saved tests/fixtures/aa_off.png (no AA) and tests/fixtures/aa_on.png (MSAA 4×)"
+            );
 
             let diff_count = actual
                 .enumerate_pixels()

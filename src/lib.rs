@@ -18,6 +18,7 @@
 //! - `render`: render composition for efficient pipeline reuse
 //!
 
+pub mod anti_aliasing;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod camera;
@@ -30,6 +31,7 @@ pub mod pick;
 pub mod pipelines;
 pub mod render;
 pub mod resources;
+mod temporal;
 #[cfg(feature = "ui")]
 pub mod ui;
 

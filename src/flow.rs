@@ -36,10 +36,7 @@ use winit::{
 
 use crate::{
     context::{Context, InitContext, MouseButtonState},
-    data_structures::{
-        model::{DrawLight, DrawModel},
-        texture::Texture,
-    },
+    data_structures::model::{DrawLight, DrawModel},
     frame::{FrameStage, FrameTargets, GpuWork, RunConfig},
     loading::Startup,
     pick::{PickId, draw_to_pick_buffer},
@@ -316,30 +313,8 @@ impl<'a, State: Default> AppState<State> {
 
     fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
-            self.ctx.config.width = width;
-            self.ctx.config.height = height;
+            self.ctx.resize_surface(width, height);
             self.is_surface_configured = true;
-            self.ctx.projection.resize(width, height);
-            self.ctx
-                .surface
-                .configure(&self.ctx.device, &self.ctx.config);
-            let sample_count = self.ctx.anti_aliasing.sample_count();
-            self.ctx.depth_texture = self.ctx.scene_depth_texture();
-            self.ctx.msaa_view = if sample_count > 1 {
-                Some(Texture::create_msaa_texture(
-                    &self.ctx.device,
-                    &self.ctx.config,
-                    sample_count,
-                ))
-            } else {
-                None
-            };
-            let screen_size_data = [width as f32, height as f32, 0.0f32, 0.0f32];
-            self.ctx.queue.write_buffer(
-                &self.ctx.screen_size.buffer,
-                0,
-                bytemuck::cast_slice(&screen_size_data),
-            );
         }
     }
 
@@ -511,12 +486,13 @@ impl<'a, State: Default> AppState<State> {
             .camera
             .uniform
             .update_view_proj(&self.ctx.camera.camera, &self.ctx.projection);
+        let view_proj = self.ctx.render_projection() * self.ctx.camera.camera.calc_matrix();
+        self.ctx.camera.uniform.view_proj = view_proj.into();
         self.ctx.queue.write_buffer(
             &self.ctx.camera.buffer,
             0,
             bytemuck::cast_slice(&[self.ctx.camera.uniform]),
         );
-        let view_proj = self.ctx.projection.calc_matrix() * self.ctx.camera.camera.calc_matrix();
 
         // The frame is recorded in this block, so the flows' borrowed work and renders end
         // with it.
@@ -543,11 +519,22 @@ impl<'a, State: Default> AppState<State> {
             // Make what this frame needs before borrowing the context for drawing.
             let device = self.ctx.device.clone();
             let scene_targets = self.ctx.frame.scene_targets;
-            if scene_targets.is_some() {
+            let taa = self.ctx.anti_aliasing.taa();
+            if scene_targets.is_some() || taa.is_some() {
                 self.ctx
                     .frame
                     .scene_textures(&device, frame_size, color_format);
                 self.ctx.frame.blit(&device, color_format);
+            } else {
+                self.ctx.frame.scene = None;
+                self.ctx.frame.previous_valid = false;
+            }
+            if taa.is_some() {
+                self.ctx.frame.temporal.get_or_insert_with(|| {
+                    crate::temporal::Temporal::new(&device, frame_size, color_format)
+                });
+            } else {
+                self.ctx.frame.temporal = None;
             }
             let resolve_depth = any_work && sample_count > 1 && self.ctx.frame.ms_depth_readable;
             if resolve_depth {
@@ -570,7 +557,8 @@ impl<'a, State: Default> AppState<State> {
                 .as_ref()
                 .filter(|_| scene_targets.is_some_and(|t| t.previous_color) && frame.previous_valid)
                 .map(|scene| &scene[1 - frame.current].view);
-            let main_target = scene_view.unwrap_or(final_view);
+            let output = scene_view.unwrap_or(final_view);
+            let main_target = frame.temporal.as_ref().map_or(output, |t| &t.raw);
             let (color_attachment, color_resolve) = match msaa_view {
                 Some(msaa) => (msaa, Some(main_target)),
                 None => (main_target, None),
@@ -595,10 +583,18 @@ impl<'a, State: Default> AppState<State> {
                 inverse_view_proj,
                 depth: readable_depth,
                 depth_attachment: depth_view,
-                color_attachment,
+                color_attachment: if stage == FrameStage::AfterScene && frame.temporal.is_some() {
+                    output
+                } else {
+                    color_attachment
+                },
                 color_resolve,
                 color_format,
-                color: scene_view.filter(|_| stage != FrameStage::BeforeScene),
+                color: match stage {
+                    FrameStage::BeforeScene => None,
+                    FrameStage::AfterOpaque => scene_view.map(|_| main_target),
+                    FrameStage::AfterScene => scene_view,
+                },
                 previous_color,
             };
             let resolve = |encoder: &mut wgpu::CommandEncoder| {
@@ -617,12 +613,12 @@ impl<'a, State: Default> AppState<State> {
                     );
                 }
             };
-            let main_pass = |encoder: &mut wgpu::CommandEncoder, load: bool| {
+            let main_pass = |encoder: &mut wgpu::CommandEncoder, load: bool, overlay: bool| {
                 encoder
                     .begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Render Pass"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: color_attachment,
+                            view: if overlay { output } else { color_attachment },
                             resolve_target: color_resolve,
                             ops: wgpu::Operations {
                                 load: if load {
@@ -666,7 +662,7 @@ impl<'a, State: Default> AppState<State> {
                 }
             }
             {
-                let mut render_pass: wgpu::RenderPass<'_> = main_pass(&mut encoder, false);
+                let mut render_pass: wgpu::RenderPass<'_> = main_pass(&mut encoder, false, false);
 
                 // Actual rendering:
                 if ctx.light.model.is_some() {
@@ -746,7 +742,7 @@ impl<'a, State: Default> AppState<State> {
                     for work in after_opaque {
                         work(ctx, &targets, &mut encoder);
                     }
-                    render_pass = main_pass(&mut encoder, true);
+                    render_pass = main_pass(&mut encoder, true, false);
                 }
 
                 render_pass.set_pipeline(&ctx.pipelines.transparent);
@@ -781,6 +777,11 @@ impl<'a, State: Default> AppState<State> {
                     );
                 }
 
+                if let (Some(temporal), Some(config)) = (&frame.temporal, taa) {
+                    drop(render_pass);
+                    temporal.resolve(ctx, &mut encoder, depth_view, output, view_proj, config);
+                    render_pass = main_pass(&mut encoder, true, true);
+                }
                 render_pass.set_pipeline(&ctx.pipelines.gui);
                 render_pass.set_bind_group(1, &ctx.screen_size.bind_group, &[]);
                 for flat in &guis {

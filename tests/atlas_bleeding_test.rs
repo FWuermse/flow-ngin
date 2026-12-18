@@ -17,18 +17,14 @@ fn atlas_should_not_bleed_neighbouring_cell_colors() {
     };
 
     golden_image_test!(async move |ctx: InitContext| {
-        let atlas = Arc::new(
-            Atlas::new(&ctx.device, &ctx.queue, "bleeding_atlas.png", 2, 1).await,
-        );
+        let atlas = Arc::new(Atlas::new(&ctx.device, &ctx.queue, "bleeding_atlas.png", 2, 1).await);
 
         TestUIRender::with_validator(
             move |ctx| {
                 Container::<FrameCounter, ()>::new()
                     .width(ctx.config.width)
                     .height(ctx.config.height)
-                    .with_child(
-                        Icon::new(ctx, &atlas, 0),
-                    )
+                    .with_child(Icon::new(ctx, &atlas, 0))
             },
             &|_ctx, _state, image| {
                 for (x, y, pixel) in image.enumerate_pixels() {

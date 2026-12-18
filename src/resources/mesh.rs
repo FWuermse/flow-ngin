@@ -13,27 +13,7 @@ pub fn load_meshes(
     models
         .into_iter()
         .map(|m| {
-            let mut vertices = (0..m.mesh.positions.len() / 3)
-                .map(|i| model::ModelVertex {
-                    position: [
-                        m.mesh.positions[i * 3],
-                        m.mesh.positions[i * 3 + 1],
-                        m.mesh.positions[i * 3 + 2],
-                    ],
-                    tex_coords: [
-                        m.mesh.texcoords.get(i * 2).map_or(0.0, |f| *f),
-                        1.0 - m.mesh.texcoords.get(i * 2 + 1).map_or(0.0, |f| *f),
-                    ],
-                    normal: [
-                        m.mesh.normals.get(i * 3).map_or(0.0, |f| *f),
-                        m.mesh.normals.get(i * 3 + 1).map_or(0.0, |f| *f),
-                        m.mesh.normals.get(i * 3 + 2).map_or(0.0, |f| *f),
-                    ],
-                    tangent: [0.0; 3],
-                    bitangent: [0.0; 3],
-                })
-                .collect::<Vec<_>>();
-
+            let mut vertices = super::obj::vertices(&m.mesh, [0.0; 3]);
             let indices = &m.mesh.indices;
             compute_tangents(&mut vertices, indices);
 

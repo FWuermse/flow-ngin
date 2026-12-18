@@ -20,16 +20,18 @@ impl<'a, 'pass> flow_ngin::context::GPUResource<'a, 'pass> for TwoModels {
         self.1.write_to_buffer(queue, device);
     }
 
-    fn write_to_buffer_offset(&mut self, queue: &wgpu::Queue, device: &wgpu::Device, offset: &Instance) {
+    fn write_to_buffer_offset(
+        &mut self,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        offset: &Instance,
+    ) {
         self.0.write_to_buffer_offset(queue, device, offset);
         self.1.write_to_buffer_offset(queue, device, offset);
     }
 
     fn get_render(&'a self) -> flow_ngin::render::Render<'a, 'pass> {
-        flow_ngin::render::Render::Composed(vec![
-            self.0.get_render(),
-            self.1.get_render(),
-        ])
+        flow_ngin::render::Render::Composed(vec![self.0.get_render(), self.1.get_render()])
     }
 }
 
@@ -48,17 +50,34 @@ fn obj_normal_map_lighting_direction_must_be_consistent() {
         let rotation = flow_ngin::Quaternion::from_angle_y(cgmath::Deg(45.0))
             * flow_ngin::Quaternion::from_angle_x(cgmath::Deg(15.0));
         let cube = BuildingBlocks::new(
-            0, &ctx.queue, &ctx.device,
-            [-1.5, 0.0, 0.0].into(), rotation, 1, "cube.obj",
-        ).await;
+            0,
+            &ctx.queue,
+            &ctx.device,
+            [-1.5, 0.0, 0.0].into(),
+            rotation,
+            1,
+            "cube.obj",
+        )
+        .await;
         let slab = BuildingBlocks::new(
-            1, &ctx.queue, &ctx.device,
-            [1.5, 0.0, 0.0].into(), rotation, 1, "half_slab.obj",
-        ).await;
+            1,
+            &ctx.queue,
+            &ctx.device,
+            [1.5, 0.0, 0.0].into(),
+            rotation,
+            1,
+            "half_slab.obj",
+        )
+        .await;
         TestRender::new(
             TwoModels(cube, slab),
             &|ctx: &mut Context| {
-                ctx.clear_colour = Color { r: 0.1, g: 0.1, b: 0.1, a: 1.0 };
+                ctx.clear_colour = Color {
+                    r: 0.1,
+                    g: 0.1,
+                    b: 0.1,
+                    a: 1.0,
+                };
                 ctx.camera.camera.position = [0.0, 5.0, 2.0].into();
                 ctx.light.uniform.position = [-3.0, 2.0, 1.0];
                 ctx.queue.write_buffer(
