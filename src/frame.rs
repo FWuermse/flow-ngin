@@ -156,6 +156,30 @@ pub struct FrameTargets<'f> {
     pub color: Option<&'f wgpu::TextureView>,
     /// The last frame's finished colour (scene targets enabled with `previous_color`).
     pub previous_color: Option<&'f wgpu::TextureView>,
+    /// Only in BeforeScene, paired with previous_view_proj. Absent on cuts and resize.
+    pub previous_lighting: Option<&'f wgpu::TextureView>,
+    /// Opaque lighting attachment for late draws in AfterOpaque. Load and preserve it.
+    pub lighting: Option<&'f wgpu::TextureView>,
+}
+
+/// CustomLit writes linear RGB and device depth in alpha. A depth of 1 means sky.
+/// One texture suffices because the previous frame is consumed before opaque rendering.
+pub const LIGHTING_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+
+impl Context {
+    /// Request before building CustomLit pipelines. Currently single-sample only.
+    pub fn enable_lighting_history(&mut self) {
+        self.frame.lighting_requested = true;
+    }
+
+    pub fn lighting_enabled(&self) -> bool {
+        self.frame.lighting_requested && self.anti_aliasing.sample_count() == 1
+    }
+
+    /// The matrix for the last completed lighting pass, in that frame's render space.
+    pub fn previous_lighting_view(&self) -> Option<Matrix4<f32>> {
+        self.frame.lighting_view
+    }
 }
 
 /// Opt-in render targets the engine keeps (`Context::enable_scene_targets`).
@@ -175,6 +199,9 @@ pub(crate) struct FrameState {
     /// Whether the backend can sample multisampled depth (not on GL).
     pub ms_depth_readable: bool,
     pub scene_targets: Option<SceneTargets>,
+    pub lighting_requested: bool,
+    pub lighting: Option<wgpu::TextureView>,
+    pub lighting_view: Option<Matrix4<f32>>,
     /// Two colour textures: the scene draws into `scene[current]`, the other holds the last
     /// frame's colour.
     pub scene: Option<[Texture; 2]>,
@@ -224,6 +251,36 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
 ";
 
 impl FrameState {
+    pub fn prepare_lighting(&mut self, device: &wgpu::Device, size: [u32; 2], enabled: bool) {
+        if !enabled {
+            self.lighting = None;
+            self.lighting_view = None;
+            return;
+        }
+        if self.lighting.as_ref().is_some_and(|view| {
+            let t = view.texture();
+            [t.width(), t.height()] == size
+        }) {
+            return;
+        }
+        self.lighting_view = None;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("linear lighting and depth"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: LIGHTING_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        self.lighting = Some(texture.create_view(&Default::default()));
+    }
+
     /// The scene's colour textures for an attachment of `size` and `format`, made or remade
     /// when either changed (the last frame's colour is lost then).
     pub fn scene_textures(

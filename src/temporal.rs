@@ -23,6 +23,7 @@ impl Context {
 
     /// Call on camera cuts or coordinate system changes.
     pub fn reset_temporal_history(&mut self) {
+        self.frame.lighting_view = None;
         if let Some(t) = &mut self.frame.temporal {
             t.valid = false;
         }

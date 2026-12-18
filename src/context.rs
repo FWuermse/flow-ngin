@@ -469,6 +469,7 @@ impl Context {
     }
 
     fn refresh_attachments(&mut self) {
+        self.frame.lighting_view = None;
         let samples = self.anti_aliasing.sample_count();
         self.depth_texture = scene_depth_texture(
             &self.device,

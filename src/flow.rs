@@ -496,6 +496,7 @@ impl<'a, State: Default> AppState<State> {
 
         // The frame is recorded in this block, so the flows' borrowed work and renders end
         // with it.
+        let mut wrote_lighting = false;
         let encoder = {
             // The flows' own GPU work, per stage (`crate::frame`).
             let mut work: [Vec<GpuWork<'_>>; 3] = Default::default();
@@ -518,6 +519,8 @@ impl<'a, State: Default> AppState<State> {
             let color_format = self.ctx.config.format.add_srgb_suffix();
             // Make what this frame needs before borrowing the context for drawing.
             let device = self.ctx.device.clone();
+            let lighting = self.ctx.lighting_enabled();
+            self.ctx.frame.prepare_lighting(&device, frame_size, lighting);
             let scene_targets = self.ctx.frame.scene_targets;
             let taa = self.ctx.anti_aliasing.taa();
             if scene_targets.is_some() || taa.is_some() {
@@ -596,6 +599,10 @@ impl<'a, State: Default> AppState<State> {
                     FrameStage::AfterScene => scene_view,
                 },
                 previous_color,
+                previous_lighting: frame.lighting.as_ref().filter(|_| {
+                    stage == FrameStage::BeforeScene && frame.lighting_view.is_some()
+                }),
+                lighting: frame.lighting.as_ref().filter(|_| stage == FrameStage::AfterOpaque),
             };
             let resolve = |encoder: &mut wgpu::CommandEncoder| {
                 if let (true, Some(pipeline), Some(resolved)) = (
@@ -613,7 +620,8 @@ impl<'a, State: Default> AppState<State> {
                     );
                 }
             };
-            let main_pass = |encoder: &mut wgpu::CommandEncoder, load: bool, overlay: bool| {
+            let main_pass = |encoder: &mut wgpu::CommandEncoder, load: bool, overlay: bool,
+                             light_load: Option<wgpu::LoadOp<wgpu::Color>>| {
                 encoder
                     .begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Render Pass"),
@@ -629,7 +637,12 @@ impl<'a, State: Default> AppState<State> {
                                 store: wgpu::StoreOp::Store,
                             },
                             depth_slice: None,
-                        })],
+                        }), light_load.map(|load| wgpu::RenderPassColorAttachment {
+                            view: frame.lighting.as_ref().expect("lighting requested"),
+                            resolve_target: None,
+                            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                            depth_slice: None,
+                        })][..if light_load.is_some() { 2 } else { 1 }],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: depth_view,
                             depth_ops: Some(wgpu::Operations {
@@ -662,7 +675,7 @@ impl<'a, State: Default> AppState<State> {
                 }
             }
             {
-                let mut render_pass: wgpu::RenderPass<'_> = main_pass(&mut encoder, false, false);
+                let mut render_pass: wgpu::RenderPass<'_> = main_pass(&mut encoder, false, false, None);
 
                 // Actual rendering:
                 if ctx.light.model.is_some() {
@@ -730,19 +743,33 @@ impl<'a, State: Default> AppState<State> {
 
                 // Custom draws that belong to the opaque phase (they write depth), so the
                 // transparent objects below blend over them.
-                for custom in opaque_customs {
+                // Preserve flow order. Only pipelines opting in have a second attachment.
+                let mut lit_pass = false;
+                for (lit, custom) in opaque_customs {
+                    let lit = lit && lighting;
+                    if lit != lit_pass {
+                        drop(render_pass);
+                        let load = lit.then_some(if wrote_lighting {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                        });
+                        render_pass = main_pass(&mut encoder, true, false, load);
+                        lit_pass = lit;
+                        wrote_lighting |= lit;
+                    }
                     custom(ctx, &mut render_pass);
                 }
 
                 // Work after the opaque phase runs between two halves of the main pass.
-                if split_after_opaque {
+                if split_after_opaque || lit_pass {
                     drop(render_pass);
                     resolve(&mut encoder);
                     let targets = targets(FrameStage::AfterOpaque);
                     for work in after_opaque {
                         work(ctx, &targets, &mut encoder);
                     }
-                    render_pass = main_pass(&mut encoder, true, false);
+                    render_pass = main_pass(&mut encoder, true, false, None);
                 }
 
                 render_pass.set_pipeline(&ctx.pipelines.transparent);
@@ -780,7 +807,7 @@ impl<'a, State: Default> AppState<State> {
                 if let (Some(temporal), Some(config)) = (&frame.temporal, taa) {
                     drop(render_pass);
                     temporal.resolve(ctx, &mut encoder, depth_view, output, view_proj, config);
-                    render_pass = main_pass(&mut encoder, true, true);
+                    render_pass = main_pass(&mut encoder, true, true, None);
                 }
                 render_pass.set_pipeline(&ctx.pipelines.gui);
                 render_pass.set_bind_group(1, &ctx.screen_size.bind_group, &[]);
@@ -814,6 +841,7 @@ impl<'a, State: Default> AppState<State> {
             }
             encoder
         };
+        self.ctx.frame.lighting_view = wrote_lighting.then_some(view_proj);
         self.ctx.frame.finish(view_proj);
         #[cfg(feature = "integration-tests")]
         let mut encoder = encoder;

@@ -198,6 +198,9 @@ where
     Composed(Vec<Render<'a, 'pass>>),
     Custom(CustomDraw<'a, 'pass>),
     CustomOpaque(CustomDraw<'a, 'pass>),
+    /// Like CustomOpaque with a second output at location 1 when lighting history is enabled.
+    /// See [crate::frame::LIGHTING_FORMAT].
+    CustomLit(CustomDraw<'a, 'pass>),
     Clipped(ClipRect, Box<Render<'a, 'pass>>),
 }
 
@@ -279,7 +282,7 @@ impl<'a, 'pass> Render<'a, 'pass> {
                 .into_iter()
                 .for_each(|render| render.map_ids(flow_id, map)),
             Render::Clipped(_, render) => render.map_ids(flow_id, map),
-            Render::None | Render::Custom(_) | Render::CustomOpaque(_) => (),
+            Render::None | Render::Custom(_) | Render::CustomOpaque(_) | Render::CustomLit(_) => (),
         }
     }
 
@@ -291,7 +294,7 @@ impl<'a, 'pass> Render<'a, 'pass> {
         trans: &mut Vec<(Instanced<'a>, TransparencyUniform)>,
         guis: &mut Vec<Flat<'a>>,
         terrain: &mut Vec<Geometry<'a>>,
-        opaque_customs: &mut Vec<CustomDraw<'a, 'pass>>,
+        opaque_customs: &mut Vec<(bool, CustomDraw<'a, 'pass>)>,
         customs: &mut Vec<CustomDraw<'a, 'pass>>,
     ) {
         match self {
@@ -321,7 +324,8 @@ impl<'a, 'pass> Render<'a, 'pass> {
                 })
                 .collect(),
             Render::Custom(f) => customs.push(f),
-            Render::CustomOpaque(f) => opaque_customs.push(f),
+            Render::CustomOpaque(f) => opaque_customs.push((false, f)),
+            Render::CustomLit(f) => opaque_customs.push((true, f)),
             Render::Clipped(rect, render) => {
                 // Drawn as one custom step, so the clipped GUI quads and texts keep their order
                 // relative to each other and the scissor only applies to them. Opaque custom
@@ -386,7 +390,7 @@ impl<'a, 'pass> Render<'a, 'pass> {
                 render.set_pick_pipelines(ctx, render_pass, basics, flats, geoms)
             }
             // Picking is not supported for custom renders
-            Render::Custom(_) | Render::CustomOpaque(_) => (),
+            Render::Custom(_) | Render::CustomOpaque(_) | Render::CustomLit(_) => (),
             Render::None => (),
         }
     }
