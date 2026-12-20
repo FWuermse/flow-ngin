@@ -57,6 +57,43 @@ You may want to use this engine if:
   - [x] Icons (including transparency)
   - [x] Responsiveness
 
+## Sun shadows
+
+In any flow's `on_init`, enable the shared map once for the whole scene.
+
+```rust
+use flow_ngin::shadow::ShadowConfig;
+
+ctx.sun.direction = [-0.55, 0.68, 0.47]; // World-space direction towards the light
+ctx.configure_shadows(ShadowConfig {
+    resolution: 2048,
+    distance: 512.0, // Full width of the camera-following square in world units
+    ..Default::default()
+});
+```
+
+| Render type | Casts | Receives |
+|---|---|---|
+| `Default`, `Defaults` | Yes, with the same 0.5 texture alpha cutoff | Yes |
+| `Terrain` | Yes | Yes |
+| `Transparent`, `Transparents` | Only with `transparent_casters: true` | Yes |
+| `GUI` | No | No |
+
+This also applies inside `Render::Composed`. Transparent casting skips zero opacity and
+uses a solid cutout shadow for the remaining instances. Only submitted instances can
+cast. If you cull objects in your flow, keep offscreen objects whose shadows reach the camera view.
+
+With shadows enabled, the sun supplies direct light. Ambient lighting still uses
+`ctx.light.uniform`. Change `ctx.sun.direction`, `color` and `intensity` through
+`Out::Configure` for moving sunlight. Call `ctx.disable_shadows()` to restore the
+point light, which remains the default in scenes that never enable shadows.
+
+The engine collects draws once and renders one depth map after `FrameStage::BeforeScene`.
+Custom pipelines can add depth draws in `GraphicsFlow::on_shadow_render` using the
+supplied projection and `shadow::FORMAT` at one sample. The first `shadow_projection`
+override sets the projection for the frame. Use `after_shadows` for compute work
+that needs the finished map. The map is available via `ctx.shadow_map()`.
+
 ## Audio
 
 Enable the `audio` feature. Like every other side effect, sounds are requested by returning an `Out` from a flow hook.

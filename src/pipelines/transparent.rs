@@ -89,7 +89,9 @@ pub fn mk_transparent_pipeline(
     });
     let shader = wgpu::ShaderModuleDescriptor {
         label: Some("Normal Shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("transparent.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(include_str!("sun.wgsl"), include_str!("transparent.wgsl")).into(),
+        ),
     };
     mk_render_pipeline(
         &device,

@@ -71,7 +71,9 @@ pub fn mk_terrain_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Normal Shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("terrain8t.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(include_str!("sun.wgsl"), include_str!("terrain8t.wgsl")).into(),
+        ),
     });
     let bind_group_layout = mk_bind_group_layout(device, amount);
 

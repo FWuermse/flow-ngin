@@ -56,10 +56,16 @@ impl LightResources {
     pub fn new(light_uniform: LightUniform, model: Option<Model>, device: &wgpu::Device) -> Self {
         let light_buffer = mk_buffer(&device, light_uniform);
         let light_bind_group_layout = mk_bind_group_layout(&device);
+        // A separate zeroed uniform keeps the original point-light group valid even
+        // after enabling or disabling shadows.
+        let zero = crate::shadow::uniform_buffer(device);
+        let empty = crate::shadow::depth_view(device, 1);
         let light_bind_group = mk_bind_group(
-            &device,
+            device,
             &light_bind_group_layout,
-            light_buffer.as_entire_binding(),
+            &light_buffer,
+            &zero,
+            &empty,
         );
         Self {
             model,
@@ -92,33 +98,65 @@ fn mk_buffer(device: &wgpu::Device, light_uniform: LightUniform) -> wgpu::Buffer
 }
 
 fn mk_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-        label: None,
+    use wgpu::*;
+    let uniform = BindingType::Buffer {
+        ty: BufferBindingType::Uniform,
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
+    let entry = |binding, visibility, ty| BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty,
+        count: None,
+    };
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("scene lighting"),
+        entries: &[
+            entry(0, ShaderStages::VERTEX_FRAGMENT, uniform),
+            entry(1, ShaderStages::VERTEX_FRAGMENT, uniform),
+            entry(
+                2,
+                ShaderStages::FRAGMENT,
+                BindingType::Texture {
+                    sample_type: TextureSampleType::Depth,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            entry(
+                3,
+                ShaderStages::FRAGMENT,
+                BindingType::Sampler(SamplerBindingType::Comparison),
+            ),
+        ],
     })
 }
 
-fn mk_bind_group(
+pub(crate) fn mk_bind_group(
     device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    light_buffer: wgpu::BindingResource<'_>,
+    layout: &wgpu::BindGroupLayout,
+    light: &wgpu::Buffer,
+    sun: &wgpu::Buffer,
+    depth: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        layout: &bind_group_layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: light_buffer,
-        }],
-        label: None,
+    use wgpu::*;
+    let sampler = device.create_sampler(&SamplerDescriptor {
+        compare: Some(CompareFunction::LessEqual),
+        min_filter: FilterMode::Linear,
+        mag_filter: FilterMode::Linear,
+        ..Default::default()
+    });
+    let entry = |binding, resource| BindGroupEntry { binding, resource };
+    device.create_bind_group(&BindGroupDescriptor {
+        layout,
+        label: Some("scene lighting"),
+        entries: &[
+            entry(0, light.as_entire_binding()),
+            entry(1, sun.as_entire_binding()),
+            entry(2, BindingResource::TextureView(depth)),
+            entry(3, BindingResource::Sampler(&sampler)),
+        ],
     })
 }
 

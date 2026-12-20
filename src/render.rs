@@ -286,10 +286,8 @@ impl<'a, 'pass> Render<'a, 'pass> {
         }
     }
 
-    pub(crate) fn set_pipelines(
+    pub(crate) fn collect_batches(
         self,
-        ctx: &Context,
-        render_pass: &mut RenderPass<'pass>,
         basics: &mut Vec<Instanced<'a>>,
         trans: &mut Vec<(Instanced<'a>, TransparencyUniform)>,
         guis: &mut Vec<Flat<'a>>,
@@ -308,21 +306,9 @@ impl<'a, 'pass> Render<'a, 'pass> {
             }
             Render::GUI(flat) => guis.push(flat),
             Render::Terrain(flat) => terrain.push(flat),
-            Render::Composed(renders) => renders
-                .into_iter()
-                .map(|render| {
-                    render.set_pipelines(
-                        ctx,
-                        render_pass,
-                        basics,
-                        trans,
-                        guis,
-                        terrain,
-                        opaque_customs,
-                        customs,
-                    )
-                })
-                .collect(),
+            Render::Composed(renders) => renders.into_iter().for_each(|render| {
+                render.collect_batches(basics, trans, guis, terrain, opaque_customs, customs)
+            }),
             Render::Custom(f) => customs.push(f),
             Render::CustomOpaque(f) => opaque_customs.push((false, f)),
             Render::CustomLit(f) => opaque_customs.push((true, f)),
@@ -332,9 +318,7 @@ impl<'a, 'pass> Render<'a, 'pass> {
                 // draws are not clipped, like the other 3D renders.
                 let mut clipped_guis = Vec::new();
                 let mut clipped_customs = Vec::new();
-                render.set_pipelines(
-                    ctx,
-                    render_pass,
+                render.collect_batches(
                     basics,
                     trans,
                     &mut clipped_guis,

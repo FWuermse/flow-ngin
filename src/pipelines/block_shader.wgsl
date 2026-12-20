@@ -34,6 +34,7 @@ struct InstanceInput {
 }
 
 struct VertexOutput {
+    @location(5) sun_clip: vec4<f32>,
     @builtin(position) clip_position: vec4<f32>,
     @location(0) tex_coords: vec2<f32>,
     @location(1) tangent_position: vec3<f32>,
@@ -104,7 +105,8 @@ fn vertex(
     out.tex_coords = model.tex_coords;
     out.tangent_position = tangent_matrix * world_position.xyz;
     out.tangent_view_position = tangent_matrix * camera.view_pos.xyz;
-    out.tangent_light_position = tangent_matrix * light.position;
+    out.sun_clip = sun.view_proj * vec4<f32>(world_position.xyz + world_normal * sun.color_offset.w, 1.0);
+    out.tangent_light_position = tangent_matrix * select(light.position, sun.direction_strength.xyz, directional());
     return out;
 }
 
@@ -135,15 +137,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Ensure Z always points outward
     tangent_normal.z = abs(tangent_normal.z);
     tangent_normal = select(vec3<f32>(0.0, 0.0, 1.0), normalize(tangent_normal), dot(tangent_normal, tangent_normal) > 1e-4);
-    let light_dir = normalize(in.tangent_light_position - in.tangent_position);
+    let light_dir = normalize(select(in.tangent_light_position - in.tangent_position, in.tangent_light_position, directional()));
     let view_dir = normalize(in.tangent_view_position - in.tangent_position);
     let half_dir = normalize(view_dir + light_dir);
 
     let diffuse_strength = max(dot(tangent_normal, light_dir), 0.0);
-    let diffuse_color = light.color * diffuse_strength;
+    let direct = sunlight(in.sun_clip, light.color);
+    let diffuse_color = direct * diffuse_strength;
 
     let specular_strength = pow(max(dot(tangent_normal, half_dir), 0.0), 32.0);
-    let specular_color = specular_strength * light.color;
+    let specular_color = specular_strength * direct;
 
     // vec3:
     let result = (ambient_color + diffuse_color + specular_color) * object_color.xyz;

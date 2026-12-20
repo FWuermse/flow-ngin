@@ -239,6 +239,26 @@ pub trait GraphicsFlow<S, E: Send> {
         Out::Forward(event)
     }
 
+    /// Optional light projection for worlds with a floating origin. The first
+    /// override is shared by every caster and receiver in this frame.
+    fn shadow_projection(&self) -> Option<cgmath::Matrix4<f32>> {
+        None
+    }
+
+    /// Append custom depth draws after standard geometry. The pass is single-sampled
+    /// with shadow::FORMAT and no color targets. Do not sample its depth attachment.
+    fn on_shadow_render(
+        &self,
+        _ctx: &Context,
+        _projection: cgmath::Matrix4<f32>,
+        _pass: &mut wgpu::RenderPass<'_>,
+    ) {
+    }
+
+    /// Finish work that depends on the completed map before camera draws.
+    /// Also called when disabled so flows can finish preparing camera lists.
+    fn after_shadows(&self, _ctx: &Context, _encoder: &mut wgpu::CommandEncoder) {}
+
     /// Return renderable objects for this flow.
     ///
     /// Called each frame. Collect your objects into a [`Render`] and return it.
@@ -675,17 +695,6 @@ impl<'a, State: Default> AppState<State> {
                 }
             }
             {
-                let mut render_pass: wgpu::RenderPass<'_> = main_pass(&mut encoder, false, false, None);
-
-                // Actual rendering:
-                if ctx.light.model.is_some() {
-                    render_pass.set_pipeline(&ctx.pipelines.light);
-                    render_pass.draw_light_model(
-                        ctx.light.model.as_ref().unwrap(),
-                        &ctx.camera.bind_group,
-                        &ctx.light.bind_group,
-                    );
-                }
                 let mut basics: Vec<Instanced> = Vec::new();
                 let mut trans: Vec<(Instanced, TransparencyUniform)> = Vec::new();
                 let mut guis: Vec<Flat> = Vec::new();
@@ -694,9 +703,7 @@ impl<'a, State: Default> AppState<State> {
                 let mut customs = Vec::new();
                 graphics_flows.iter().for_each(|flow| {
                     let render = flow.on_render();
-                    render.set_pipelines(
-                        ctx,
-                        &mut render_pass,
+                    render.collect_batches(
                         &mut basics,
                         &mut trans,
                         &mut guis,
@@ -706,6 +713,60 @@ impl<'a, State: Default> AppState<State> {
                     );
                 });
 
+                // Reuse the batches for both views. Custom draws are FnOnce and stay
+                // in the camera pass unless a flow supplies its own shadow hook.
+                let lighting_group = if let Some(map) = ctx.shadow_map() {
+                    let projection = graphics_flows
+                        .iter()
+                        .find_map(|flow| flow.shadow_projection())
+                        .unwrap_or_else(|| {
+                            map.config.camera_projection(
+                                ctx.sun,
+                                &ctx.camera.camera,
+                                [0.; 3].into(),
+                            )
+                        });
+                    let sun = crate::shadow::Uniform::new(projection, ctx.sun, map.config);
+                    ctx.queue
+                        .write_buffer(&map.uniform, 0, bytemuck::bytes_of(&sun));
+                    map.record(&mut encoder, |pass| {
+                        for draw in &basics {
+                            map.draw_model(pass, draw);
+                        }
+                        for draw in &terrain {
+                            map.draw_terrain(pass, draw);
+                        }
+                        if map.config.transparent_casters {
+                            for (draw, tint) in &trans {
+                                if tint.alpha > 0. {
+                                    map.draw_model(pass, draw);
+                                }
+                            }
+                        }
+                        for flow in graphics_flows.iter() {
+                            flow.on_shadow_render(ctx, projection, pass);
+                        }
+                    });
+                    &map.lighting
+                } else {
+                    &ctx.light.bind_group
+                };
+                for flow in graphics_flows.iter() {
+                    flow.after_shadows(ctx, &mut encoder);
+                }
+
+                let mut render_pass: wgpu::RenderPass<'_> =
+                    main_pass(&mut encoder, false, false, None);
+
+                // Actual rendering:
+                if ctx.light.model.is_some() {
+                    render_pass.set_pipeline(&ctx.pipelines.light);
+                    render_pass.draw_light_model(
+                        ctx.light.model.as_ref().unwrap(),
+                        &ctx.camera.bind_group,
+                        lighting_group,
+                    );
+                }
                 for instanced in basics {
                     if instanced.amount == 0 {
                         log::debug!("you attemted to render instances, nothing drawn to screen.");
@@ -726,7 +787,7 @@ impl<'a, State: Default> AppState<State> {
                         &instanced.model,
                         0..amount,
                         &ctx.camera.bind_group,
-                        &ctx.light.bind_group,
+                        lighting_group,
                     );
                 }
 
@@ -735,7 +796,7 @@ impl<'a, State: Default> AppState<State> {
                     render_pass.set_vertex_buffer(1, button.instance.slice(..));
                     render_pass.set_bind_group(0, button.group, &[]);
                     render_pass.set_bind_group(1, &ctx.camera.bind_group, &[]);
-                    render_pass.set_bind_group(2, &ctx.light.bind_group, &[]);
+                    render_pass.set_bind_group(2, lighting_group, &[]);
                     render_pass.set_vertex_buffer(0, button.vertex.slice(..));
                     render_pass.set_index_buffer(button.index.slice(..), wgpu::IndexFormat::Uint16);
                     render_pass.draw_indexed(0..button.amount as u32, 0, 0..1);
@@ -800,7 +861,7 @@ impl<'a, State: Default> AppState<State> {
                         &instanced.model,
                         0..amount,
                         &ctx.camera.bind_group,
-                        &ctx.light.bind_group,
+                        lighting_group,
                     );
                 }
 

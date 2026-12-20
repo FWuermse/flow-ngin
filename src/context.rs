@@ -192,6 +192,8 @@ pub struct Context {
     pub camera: CameraResources,
     pub projection: Projection,
     pub light: LightResources,
+    pub sun: crate::shadow::Sun,
+    pub(crate) shadows: Option<crate::shadow::ShadowMap>,
     /// Called once per successful frame update, before flows' `on_update` hooks.
     /// Set during `on_init` or via `Out::Configure`. Use `LightUpdate::default()`
     /// to restore the built-in orbit, or a no-op callback to keep the light static.
@@ -406,6 +408,8 @@ impl Context {
             frame,
             light,
             light_update: LightUpdate::default(),
+            sun: Default::default(),
+            shadows: None,
             mouse,
             msaa_view,
             pipelines,

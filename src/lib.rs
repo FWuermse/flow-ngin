@@ -30,6 +30,7 @@ mod loading;
 pub mod pick;
 pub mod pipelines;
 pub mod render;
+pub mod shadow;
 pub mod resources;
 mod temporal;
 #[cfg(feature = "ui")]
