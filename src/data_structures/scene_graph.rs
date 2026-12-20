@@ -321,7 +321,7 @@ pub trait SceneNode: Send {
     fn draw<'a, 'pass>(
         &self,
         camera_bind_group_layout: &'a wgpu::BindGroup,
-        light_bind_group: &'a wgpu::BindGroup,
+        sun_bind_group: &'a wgpu::BindGroup,
         render_pass: &'pass mut wgpu::RenderPass<'a>,
     ) where
         'a: 'pass;
@@ -653,13 +653,13 @@ impl SceneNode for ContainerNode {
     fn draw<'a, 'pass>(
         &self,
         camera_bind_group: &'a wgpu::BindGroup,
-        light_bind_group: &'a wgpu::BindGroup,
+        sun_bind_group: &'a wgpu::BindGroup,
         render_pass: &'pass mut wgpu::RenderPass<'a>,
     ) where
         'a: 'pass,
     {
         for child in &self.children {
-            child.draw(camera_bind_group, light_bind_group, render_pass);
+            child.draw(camera_bind_group, sun_bind_group, render_pass);
         }
     }
 
@@ -1048,7 +1048,7 @@ impl SceneNode for ModelNode {
     fn draw<'a, 'b>(
         &self,
         camera_bind_group: &'a wgpu::BindGroup,
-        light_bind_group: &'a wgpu::BindGroup,
+        sun_bind_group: &'a wgpu::BindGroup,
         render_pass: &'b mut wgpu::RenderPass<'a>,
     ) where
         'a: 'b,
@@ -1067,12 +1067,12 @@ impl SceneNode for ModelNode {
                     &self.model,
                     0..amount,
                     &camera_bind_group,
-                    &light_bind_group,
+                    &sun_bind_group,
                 );
             }
         }
         for child in &self.children {
-            child.draw(camera_bind_group, light_bind_group, render_pass);
+            child.draw(camera_bind_group, sun_bind_group, render_pass);
         }
     }
 

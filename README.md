@@ -59,12 +59,22 @@ You may want to use this engine if:
 
 ## Sun shadows
 
-In any flow's `on_init`, enable the shared map once for the whole scene.
+Standard materials use one directional sun even when shadows are disabled.
+Set the light in any flow's `on_init`. Colours are linear RGB. Ambient light
+remains visible when direct intensity is zero or an object is in shadow.
 
 ```rust
-use flow_ngin::shadow::ShadowConfig;
+use flow_ngin::{shadow::ShadowConfig, sun::Sun};
 
-ctx.sun.direction = [-0.55, 0.68, 0.47]; // World-space direction towards the light
+ctx.sun = Sun {
+    direction: [-0.55, 0.68, 0.47], // World-space direction towards the sun
+    color: [1.0, 0.98, 0.9],
+    intensity: 1.0,
+    ambient_color: [0.62, 0.69, 0.79],
+    ambient_strength: 0.1,
+};
+
+// Optional. One map serves the whole scene.
 ctx.configure_shadows(ShadowConfig {
     resolution: 2048,
     distance: 512.0, // Full width of the camera-following square in world units
@@ -83,10 +93,24 @@ This also applies inside `Render::Composed`. Transparent casting skips zero opac
 uses a solid cutout shadow for the remaining instances. Only submitted instances can
 cast. If you cull objects in your flow, keep offscreen objects whose shadows reach the camera view.
 
-With shadows enabled, the sun supplies direct light. Ambient lighting still uses
-`ctx.light.uniform`. Change `ctx.sun.direction`, `color` and `intensity` through
-`Out::Configure` for moving sunlight. Call `ctx.disable_shadows()` to restore the
-point light, which remains the default in scenes that never enable shadows.
+`ctx.disable_shadows()` releases the shadow map and leaves every sun setting unchanged.
+
+**Migrating an existing flow** — Replace writes to `ctx.light.uniform` with changes
+to `ctx.sun`. The direction points towards the sun in world space. A position
+relative to the world origin only gives the same direction at the origin.
+Replace `light_update` with a change in `on_update` using `Out::Configure`.
+
+```rust
+Out::Configure(Box::new(move |ctx| {
+    ctx.sun.direction = direction;
+    ctx.sun.intensity = daylight;
+}))
+```
+
+The built-in rotating point light and its mesh pipeline have been removed.
+For custom draws using the standard material pipelines, pass `ctx.sun_bind_group()`
+as group 2. A custom shader that declared the old light uniform needs the new
+[shared WGSL bindings](src/pipelines/sun.wgsl).
 
 The engine collects draws once and renders one depth map after `FrameStage::BeforeScene`.
 Custom pipelines can add depth draws in `GraphicsFlow::on_shadow_render` using the

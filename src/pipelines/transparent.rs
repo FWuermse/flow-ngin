@@ -73,7 +73,7 @@ pub fn mk_transparency_bind_group(
 pub fn mk_transparent_pipeline(
     device: &wgpu::Device,
     config: &wgpu::SurfaceConfiguration,
-    light_bind_group_layout: &wgpu::BindGroupLayout,
+    sun_bind_group_layout: &wgpu::BindGroupLayout,
     camera_bind_group_layout: &wgpu::BindGroupLayout,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
@@ -82,7 +82,7 @@ pub fn mk_transparent_pipeline(
         bind_group_layouts: &[
             Some(&diffuse_normal_layout(&device)),
             Some(&camera_bind_group_layout),
-            Some(&light_bind_group_layout),
+            Some(&sun_bind_group_layout),
             Some(&mk_transparency_bind_group_layout(&device)),
         ],
         ..Default::default()

@@ -13,7 +13,7 @@
 //! - `data_structures`: engine data models (meshes, instances, textures)
 //! - `flow`: high level flow control (scenes / update loops)
 //! - `pick`: object picking utilities and shaders
-//! - `pipelines`: definitions for various render pipelines (basic, light, gui)
+//! - `pipelines`: definitions for various render pipelines (basic, terrain, gui)
 //! - `resources`: helpers to load textures/models and create GPU resources
 //! - `render`: render composition for efficient pipeline reuse
 //!
@@ -30,8 +30,9 @@ mod loading;
 pub mod pick;
 pub mod pipelines;
 pub mod render;
-pub mod shadow;
 pub mod resources;
+pub mod shadow;
+pub mod sun;
 mod temporal;
 #[cfg(feature = "ui")]
 pub mod ui;

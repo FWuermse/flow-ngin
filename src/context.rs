@@ -12,13 +12,13 @@ use crate::{
     pipelines::{
         basic::mk_basic_pipeline,
         gui::{mk_gui_pipeline, mk_screen_size_bind_group, mk_screen_size_bind_group_layout},
-        light::{LightResources, LightUniform, LightUpdate, mk_light_pipeline},
         pick::mk_pick_pipeline,
         pick_gui::mk_gui_pick_pipeline,
         terrain::mk_terrain_pipeline,
         transparent::mk_transparent_pipeline,
     },
     render::Render,
+    sun::{Sun, SunResources},
 };
 
 pub trait GPUResource<'a, 'pass> {
@@ -105,7 +105,6 @@ impl MouseState {
 
 #[derive(Debug)]
 pub struct Pipelines {
-    pub light: wgpu::RenderPipeline,
     pub basic: wgpu::RenderPipeline,
     pub basic_cw: wgpu::RenderPipeline,
     pub basic_tiled: wgpu::RenderPipeline,
@@ -121,26 +120,25 @@ impl Pipelines {
     fn new(
         device: &wgpu::Device,
         config: &wgpu::SurfaceConfiguration,
-        light: &LightResources,
+        sun: &SunResources,
         camera: &CameraResources,
         screen: &ScreenSizeResources,
         samples: u32,
     ) -> Self {
         let camera = &camera.bind_group_layout;
-        let light = &light.bind_group_layout;
+        let sun = &sun.layout;
         let screen = &screen.bind_group_layout;
         let basic =
-            |face, tiled| mk_basic_pipeline(device, config, face, tiled, light, camera, samples);
+            |face, tiled| mk_basic_pipeline(device, config, face, tiled, sun, camera, samples);
         Self {
-            light: mk_light_pipeline(device, config, light, camera, samples),
             basic: basic(wgpu::FrontFace::Ccw, false),
             basic_cw: basic(wgpu::FrontFace::Cw, false),
             basic_tiled: basic(wgpu::FrontFace::Ccw, true),
             basic_tiled_cw: basic(wgpu::FrontFace::Cw, true),
             pick: mk_pick_pipeline(device, camera),
             gui: mk_gui_pipeline(device, config, screen, samples),
-            transparent: mk_transparent_pipeline(device, config, light, camera, samples),
-            terrain: mk_terrain_pipeline(device, config, camera, light, samples, 8),
+            transparent: mk_transparent_pipeline(device, config, sun, camera, samples),
+            terrain: mk_terrain_pipeline(device, config, camera, sun, samples, 8),
             flat_pick: mk_gui_pick_pipeline(device, screen),
         }
     }
@@ -191,13 +189,10 @@ pub struct Context {
     pub config: wgpu::SurfaceConfiguration,
     pub camera: CameraResources,
     pub projection: Projection,
-    pub light: LightResources,
-    pub sun: crate::shadow::Sun,
+    /// Scene lighting, independent of whether shadows are enabled.
+    pub sun: Sun,
+    pub(crate) sun_gpu: SunResources,
     pub(crate) shadows: Option<crate::shadow::ShadowMap>,
-    /// Called once per successful frame update, before flows' `on_update` hooks.
-    /// Set during `on_init` or via `Out::Configure`. Use `LightUpdate::default()`
-    /// to restore the built-in orbit, or a no-op callback to keep the light static.
-    pub light_update: LightUpdate,
     pub pipelines: Pipelines,
     pub screen_size: ScreenSizeResources,
     #[cfg(feature = "audio")]
@@ -347,14 +342,7 @@ impl Context {
             None
         };
 
-        let light_uniform = LightUniform {
-            position: [8.0, 80.0, 50.0],
-            ambient_strength: 0.1,
-            color: [1.0, 1.0, 1.0],
-            _padding2: 0,
-        };
-
-        let light = LightResources::new(light_uniform, None, &device);
+        let sun_gpu = SunResources::new(&device);
 
         let clear_colour = wgpu::Color {
             r: 0.1,
@@ -382,7 +370,7 @@ impl Context {
         let pipelines = Pipelines::new(
             &device,
             &config,
-            &light,
+            &sun_gpu,
             &camera,
             &screen_size,
             sample_count,
@@ -406,8 +394,7 @@ impl Context {
             device,
             downlevel,
             frame,
-            light,
-            light_update: LightUpdate::default(),
+            sun_gpu,
             sun: Default::default(),
             shadows: None,
             mouse,
@@ -511,7 +498,7 @@ impl Context {
             self.pipelines = Pipelines::new(
                 &self.device,
                 &self.config,
-                &self.light,
+                &self.sun_gpu,
                 &self.camera,
                 &self.screen_size,
                 aa.sample_count(),

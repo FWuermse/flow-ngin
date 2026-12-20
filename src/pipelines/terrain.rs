@@ -48,14 +48,14 @@ fn mk_render_pipeline_layout(
     device: &wgpu::Device,
     terrain_bind_group_layout: &BindGroupLayout,
     camera_bind_group_layout: &BindGroupLayout,
-    light_bind_group_layout: &BindGroupLayout,
+    sun_bind_group_layout: &BindGroupLayout,
 ) -> wgpu::PipelineLayout {
     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Render Pipeline Layout"),
         bind_group_layouts: &[
             Some(&terrain_bind_group_layout),
             Some(&camera_bind_group_layout),
-            Some(&light_bind_group_layout),
+            Some(&sun_bind_group_layout),
         ],
         ..Default::default()
     })
@@ -65,7 +65,7 @@ pub fn mk_terrain_pipeline(
     device: &wgpu::Device,
     config: &wgpu::SurfaceConfiguration,
     camera_bind_group_layout: &BindGroupLayout,
-    light_bind_group_layout: &BindGroupLayout,
+    sun_bind_group_layout: &BindGroupLayout,
     sample_count: u32,
     amount: usize,
 ) -> wgpu::RenderPipeline {
@@ -81,7 +81,7 @@ pub fn mk_terrain_pipeline(
         device,
         &bind_group_layout,
         camera_bind_group_layout,
-        light_bind_group_layout,
+        sun_bind_group_layout,
     );
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

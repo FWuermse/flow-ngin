@@ -14,38 +14,7 @@ use wgpu::*;
 
 pub const FORMAT: TextureFormat = TextureFormat::Depth32Float;
 
-/// Direction points from the scene towards the sun, in world space.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sun {
-    pub direction: [f32; 3],
-    pub color: [f32; 3],
-    pub intensity: f32,
-}
-
-impl Default for Sun {
-    fn default() -> Self {
-        Self {
-            direction: [-0.55, 0.68, 0.47],
-            color: [1.0; 3],
-            intensity: 1.0,
-        }
-    }
-}
-
-impl Sun {
-    pub fn unit_direction(self) -> Vector3<f32> {
-        let v = Vector3::from(self.direction);
-        if v.magnitude2().is_finite() && v.magnitude2() > 1e-12 {
-            v.normalize()
-        } else {
-            Vector3::unit_y()
-        }
-    }
-
-    pub fn radiance(self) -> [f32; 3] {
-        self.color.map(|x| x * self.intensity.max(0.0))
-    }
-}
+pub use crate::sun::Sun;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowConfig {
@@ -113,37 +82,6 @@ impl ShadowConfig {
     }
 }
 
-#[repr(C)]
-#[derive(bytemuck::Pod, bytemuck::Zeroable, Clone, Copy)]
-pub(crate) struct Uniform {
-    projection: [[f32; 4]; 4],
-    direction_strength: [f32; 4],
-    color_offset: [f32; 4],
-}
-
-impl Uniform {
-    pub(crate) fn new(matrix: Matrix4<f32>, sun: Sun, config: ShadowConfig) -> Self {
-        let [r, g, b] = sun.radiance();
-        Self {
-            projection: matrix.into(),
-            direction_strength: sun
-                .unit_direction()
-                .extend(config.strength.clamp(0., 1.))
-                .into(),
-            color_offset: [r, g, b, config.normal_offset()],
-        }
-    }
-}
-
-pub(crate) fn uniform_buffer(device: &Device) -> Buffer {
-    device.create_buffer(&BufferDescriptor {
-        label: Some("sun parameters"),
-        size: std::mem::size_of::<Uniform>() as u64,
-        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
 pub(crate) fn depth_view(device: &Device, side: u32) -> TextureView {
     device
         .create_texture(&TextureDescriptor {
@@ -168,14 +106,13 @@ pub struct ShadowMap {
     pub config: ShadowConfig,
     pub view: TextureView,
     pub(crate) lighting: BindGroup,
-    pub(crate) uniform: Buffer,
     caster: BindGroup,
     models: [RenderPipeline; 4],
     terrain: RenderPipeline,
 }
 
 impl Context {
-    /// Enable directional lighting and shadows. Call once at startup or when changing quality.
+    /// Enable sun shadows. Call once at startup or when changing quality.
     pub fn configure_shadows(&mut self, mut config: ShadowConfig) {
         config.resolution = config
             .resolution
@@ -190,7 +127,7 @@ impl Context {
         self.shadows = Some(ShadowMap::new(self, config));
     }
 
-    /// Return to the original point light.
+    /// Release the shadow map without changing the sun or ambient lighting.
     pub fn disable_shadows(&mut self) {
         self.shadows = None;
     }
@@ -203,14 +140,7 @@ impl ShadowMap {
     fn new(ctx: &Context, config: ShadowConfig) -> Self {
         let device = &ctx.device;
         let view = depth_view(device, config.resolution);
-        let uniform = uniform_buffer(device);
-        let lighting = crate::pipelines::light::mk_bind_group(
-            device,
-            &ctx.light.bind_group_layout,
-            &ctx.light.buffer,
-            &uniform,
-            &view,
-        );
+        let lighting = ctx.sun_gpu.with_depth(device, &view);
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("sun projection"),
             entries: &[BindGroupLayoutEntry {
@@ -229,7 +159,7 @@ impl ShadowMap {
             layout: &layout,
             entries: &[BindGroupEntry {
                 binding: 0,
-                resource: uniform.as_entire_binding(),
+                resource: ctx.sun_gpu.buffer.as_entire_binding(),
             }],
         });
         let materials = diffuse_normal_layout(device);
@@ -288,7 +218,6 @@ impl ShadowMap {
         Self {
             config,
             view,
-            uniform,
             lighting,
             caster,
             models,

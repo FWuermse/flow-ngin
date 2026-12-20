@@ -40,15 +40,14 @@ impl<'a, 'pass> flow_ngin::context::GPUResource<'a, 'pass> for TwoModels {
 #[test]
 #[cfg(feature = "integration-tests")]
 fn obj_normal_map_lighting_direction_must_be_consistent() {
-    use cgmath::Rotation3;
+    use cgmath::{Rad, Rotation3, Vector4};
+    use flow_ngin::{camera::Camera, flow::ImageTestResult};
     use flow_ngin::{
         context::{Context, InitContext},
         data_structures::block::BuildingBlocks,
     };
-    use wgpu::Color;
     golden_image_test!(async move |ctx: InitContext| {
-        let rotation = flow_ngin::Quaternion::from_angle_y(cgmath::Deg(45.0))
-            * flow_ngin::Quaternion::from_angle_x(cgmath::Deg(15.0));
+        let rotation = flow_ngin::Quaternion::from_angle_y(cgmath::Deg(45.0));
         let cube = BuildingBlocks::new(
             0,
             &ctx.queue,
@@ -69,24 +68,44 @@ fn obj_normal_map_lighting_direction_must_be_consistent() {
             "half_slab.obj",
         )
         .await;
-        TestRender::new(
+        TestRender::with_validator(
             TwoModels(cube, slab),
             &|ctx: &mut Context| {
-                ctx.clear_colour = Color {
-                    r: 0.1,
-                    g: 0.1,
-                    b: 0.1,
-                    a: 1.0,
-                };
-                ctx.camera.camera.position = [0.0, 5.0, 2.0].into();
-                ctx.light.uniform.position = [-3.0, 2.0, 1.0];
-                ctx.queue.write_buffer(
-                    &ctx.light.buffer,
-                    0,
-                    bytemuck::cast_slice(&[ctx.light.uniform]),
-                );
+                ctx.camera.camera =
+                    Camera::new([0., 0.5, 5.], Rad(-std::f32::consts::FRAC_PI_2), Rad(0.));
+                ctx.sun.direction = [-1., 0., 0.5];
+                ctx.sun.ambient_strength = 0.;
             },
-            "tests/fixtures/obj_normal_map_lighting_regression.png",
+            &|ctx, _, image| {
+                // Both models face the same way. Their -X faces should be bright and
+                // their +Z faces dark even though the normal maps differ in handedness.
+                let vp = ctx.projection.calc_matrix() * ctx.camera.camera.calc_matrix();
+                for (centre, half_width) in [(-1.5, 0.5), (1.5, 0.25)] {
+                    let brightness = |offset: f32, depth: f32| {
+                        let p = vp * Vector4::new(centre + offset, 0.5, depth, 1.);
+                        let x = ((p.x / p.w + 1.) * 0.5 * image.width() as f32) as u32;
+                        let y = image.height() / 2;
+                        // Average over the grain of the wood, including the dark centre seam.
+                        let radius = image.height() / 16;
+                        let mut sum = 0u32;
+                        for row in y - radius..=y + radius {
+                            for col in x - 4..=x + 4 {
+                                let [r, g, b, _] = image.get_pixel(col, row).0;
+                                sum += u32::from(r) + u32::from(g) + u32::from(b);
+                            }
+                        }
+                        sum / ((2 * radius + 1) * 9 * 3)
+                    };
+                    let cos = std::f32::consts::FRAC_1_SQRT_2;
+                    let lit = brightness(-half_width * cos, half_width * cos);
+                    let dark = brightness(0.5 * cos, 0.5 * cos);
+                    assert!(
+                        lit > dark + 30,
+                        "model at x={centre}: lit={lit}, dark={dark}"
+                    );
+                }
+                Ok(ImageTestResult::Passed)
+            },
         )
     });
 }

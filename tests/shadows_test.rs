@@ -101,6 +101,13 @@ impl GraphicsFlow<(), ()> for Panel {
                 config.resolution = 256;
                 ctx.configure_shadows(config);
             })),
+            5 => Out::Configure(Box::new(Context::disable_shadows)),
+            6 => Out::Configure(Box::new(|ctx| {
+                ctx.sun.intensity = 0.;
+                ctx.sun.ambient_color = [0., 1., 0.];
+                ctx.sun.ambient_strength = 0.25;
+            })),
+            7 => Out::Configure(Box::new(|ctx| ctx.sun.ambient_strength = 0.)),
             _ => Out::Empty,
         }
     }
@@ -129,23 +136,31 @@ impl GraphicsFlow<(), ()> for Panel {
     ) -> anyhow::Result<ImageTestResult> {
         if !self.caster {
             // Light from +X, +Z projects the smaller panel onto x = -1.
-            let brightness = |x| {
+            let pixel = |x| {
                 let p = ctx.projection.calc_matrix()
                     * ctx.camera.camera.calc_matrix()
                     * Vector4::new(x, 0., 0., 1.);
                 let col = ((p.x / p.w + 1.) * 0.5 * image.width() as f32) as u32;
-                image.get_pixel(col, image.height() / 2)[0] as i32
+                image.get_pixel(col, image.height() / 2).0
             };
-            let (left, right) = (brightness(-1.), brightness(1.));
+            let (left, right) = (i32::from(pixel(-1.)[0]), i32::from(pixel(1.)[0]));
             let expected = match self.frame {
                 1 => right - left > 60,
                 2 => left - right > 60, // Sun moved. A transparent surface receives shadows.
                 3 => left > 160 && right > 160, // Transparent casters are off by default.
-                4.. => left - right > 60, // Opted in and resized the map.
+                4 => left - right > 60, // Opted in and resized the map.
+                5 => {
+                    ctx.shadow_map().is_none()
+                        && ctx.sun.direction == [-1., 0., 1.]
+                        && left > 160
+                        && right > 160
+                }
+                6 => matches!(pixel(-1.), [0, 130..=140, 0, _]), // 0.25 linear green in sRGB.
+                7.. => matches!(pixel(-1.), [0, 0, 0, _]),
                 0 => return Ok(ImageTestResult::Waiting),
             };
             assert!(expected, "frame {}: left {left}, right {right}", self.frame);
-            if self.frame < 4 {
+            if self.frame < 7 {
                 return Ok(ImageTestResult::Waiting);
             }
         }

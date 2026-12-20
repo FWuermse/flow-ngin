@@ -197,7 +197,7 @@ pub(crate) fn draw_to_pick_buffer<State, Event: Send>(
                 &pick_model,
                 0..amount,
                 &ctx.camera.bind_group,
-                &ctx.light.bind_group,
+                ctx.sun_bind_group(),
             );
         }
 

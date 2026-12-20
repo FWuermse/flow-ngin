@@ -36,7 +36,7 @@ use winit::{
 
 use crate::{
     context::{Context, InitContext, MouseButtonState},
-    data_structures::model::{DrawLight, DrawModel},
+    data_structures::model::DrawModel,
     frame::{FrameStage, FrameTargets, GpuWork, RunConfig},
     loading::Startup,
     pick::{PickId, draw_to_pick_buffer},
@@ -454,12 +454,9 @@ impl<'a, State: Default> AppState<State> {
             Some(tex) => tex,
             None => return Ok(()),
         };
-        // Include changes from light callbacks, on_init, and Out::Configure.
-        self.ctx.queue.write_buffer(
-            &self.ctx.light.buffer,
-            0,
-            bytemuck::bytes_of(&self.ctx.light.uniform),
-        );
+        let sun_projection = self.ctx.prepare_sun(|| {
+            graphics_flows.iter().find_map(|flow| flow.shadow_projection())
+        });
         // TODO: different view for golden img testing
         #[cfg(not(feature = "integration-tests"))]
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor {
@@ -715,20 +712,7 @@ impl<'a, State: Default> AppState<State> {
 
                 // Reuse the batches for both views. Custom draws are FnOnce and stay
                 // in the camera pass unless a flow supplies its own shadow hook.
-                let lighting_group = if let Some(map) = ctx.shadow_map() {
-                    let projection = graphics_flows
-                        .iter()
-                        .find_map(|flow| flow.shadow_projection())
-                        .unwrap_or_else(|| {
-                            map.config.camera_projection(
-                                ctx.sun,
-                                &ctx.camera.camera,
-                                [0.; 3].into(),
-                            )
-                        });
-                    let sun = crate::shadow::Uniform::new(projection, ctx.sun, map.config);
-                    ctx.queue
-                        .write_buffer(&map.uniform, 0, bytemuck::bytes_of(&sun));
+                if let Some(map) = ctx.shadow_map() {
                     map.record(&mut encoder, |pass| {
                         for draw in &basics {
                             map.draw_model(pass, draw);
@@ -744,13 +728,10 @@ impl<'a, State: Default> AppState<State> {
                             }
                         }
                         for flow in graphics_flows.iter() {
-                            flow.on_shadow_render(ctx, projection, pass);
+                            flow.on_shadow_render(ctx, sun_projection, pass);
                         }
                     });
-                    &map.lighting
-                } else {
-                    &ctx.light.bind_group
-                };
+                }
                 for flow in graphics_flows.iter() {
                     flow.after_shadows(ctx, &mut encoder);
                 }
@@ -758,15 +739,7 @@ impl<'a, State: Default> AppState<State> {
                 let mut render_pass: wgpu::RenderPass<'_> =
                     main_pass(&mut encoder, false, false, None);
 
-                // Actual rendering:
-                if ctx.light.model.is_some() {
-                    render_pass.set_pipeline(&ctx.pipelines.light);
-                    render_pass.draw_light_model(
-                        ctx.light.model.as_ref().unwrap(),
-                        &ctx.camera.bind_group,
-                        lighting_group,
-                    );
-                }
+                let lighting_group = ctx.sun_bind_group();
                 for instanced in basics {
                     if instanced.amount == 0 {
                         log::debug!("you attemted to render instances, nothing drawn to screen.");
@@ -1497,12 +1470,6 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                             &state.ctx.camera.buffer,
                             0,
                             bytemuck::cast_slice(&[state.ctx.camera.uniform]),
-                        );
-                        // Update the light
-                        state.ctx.light_update.update(
-                            &mut state.ctx.light.uniform,
-                            &state.ctx.camera.camera,
-                            dt,
                         );
                         // Update custom stuff
                         self.graphics_flows

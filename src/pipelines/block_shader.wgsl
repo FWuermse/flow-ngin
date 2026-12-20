@@ -7,14 +7,6 @@ struct Camera {
 @group(1) @binding(0)
 var<uniform> camera: Camera;
 
-struct Light {
-    position: vec3<f32>,
-    ambient_strength: f32,
-    color: vec3<f32>,
-}
-@group(2) @binding(0)
-var<uniform> light: Light;
-
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) tex_coords: vec2<f32>,
@@ -34,12 +26,11 @@ struct InstanceInput {
 }
 
 struct VertexOutput {
-    @location(5) sun_clip: vec4<f32>,
+    @location(1) sun_clip: vec4<f32>,
     @builtin(position) clip_position: vec4<f32>,
     @location(0) tex_coords: vec2<f32>,
-    @location(1) tangent_position: vec3<f32>,
-    @location(2) tangent_light_position: vec3<f32>,
-    @location(3) tangent_view_position: vec3<f32>,
+    @location(2) tangent_sun_direction: vec3<f32>,
+    @location(3) tangent_view_direction: vec3<f32>,
 }
 
 fn model_matrix_of(instance: InstanceInput) -> mat4x4<f32> {
@@ -103,10 +94,9 @@ fn vertex(
     var out: VertexOutput;
     out.clip_position = camera.view_proj * world_position;
     out.tex_coords = model.tex_coords;
-    out.tangent_position = tangent_matrix * world_position.xyz;
-    out.tangent_view_position = tangent_matrix * camera.view_pos.xyz;
-    out.sun_clip = sun.view_proj * vec4<f32>(world_position.xyz + world_normal * sun.color_offset.w, 1.0);
-    out.tangent_light_position = tangent_matrix * select(light.position, sun.direction_strength.xyz, directional());
+    out.tangent_view_direction = tangent_matrix * (camera.view_pos.xyz - world_position.xyz);
+    out.sun_clip = sun.view_proj * vec4<f32>(world_position.xyz + world_normal * sun.normal_offset, 1.0);
+    out.tangent_sun_direction = tangent_matrix * sun.direction;
     return out;
 }
 
@@ -130,26 +120,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let object_normal: vec4<f32> = textureSample(t_normal, s_normal, in.tex_coords);
 
-    let ambient_color = light.color * light.ambient_strength;
-
-    // Create the lighting vectors
     var tangent_normal = object_normal.xyz * 2.0 - 1.0;
     // Ensure Z always points outward
     tangent_normal.z = abs(tangent_normal.z);
-    tangent_normal = select(vec3<f32>(0.0, 0.0, 1.0), normalize(tangent_normal), dot(tangent_normal, tangent_normal) > 1e-4);
-    let light_dir = normalize(select(in.tangent_light_position - in.tangent_position, in.tangent_light_position, directional()));
-    let view_dir = normalize(in.tangent_view_position - in.tangent_position);
-    let half_dir = normalize(view_dir + light_dir);
-
-    let diffuse_strength = max(dot(tangent_normal, light_dir), 0.0);
-    let direct = sunlight(in.sun_clip, light.color);
-    let diffuse_color = direct * diffuse_strength;
-
-    let specular_strength = pow(max(dot(tangent_normal, half_dir), 0.0), 32.0);
-    let specular_color = specular_strength * direct;
-
-    // vec3:
-    let result = (ambient_color + diffuse_color + specular_color) * object_color.xyz;
-
-    return vec4<f32>(result, object_color.a);
+    let lighting = scene_lighting(in.sun_clip, tangent_normal, in.tangent_sun_direction, in.tangent_view_direction, 32.0);
+    return vec4<f32>(lighting * object_color.rgb, object_color.a);
 }

@@ -21,7 +21,7 @@ pub fn mk_basic_pipeline(
     config: &wgpu::SurfaceConfiguration,
     direction: wgpu::FrontFace,
     tiled: bool,
-    light_bind_group_layout: &wgpu::BindGroupLayout,
+    sun_bind_group_layout: &wgpu::BindGroupLayout,
     camera_bind_group_layout: &wgpu::BindGroupLayout,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
@@ -30,7 +30,7 @@ pub fn mk_basic_pipeline(
         bind_group_layouts: &[
             Some(&diffuse_normal_layout(&device)),
             Some(&camera_bind_group_layout),
-            Some(&light_bind_group_layout),
+            Some(&sun_bind_group_layout),
         ],
         ..Default::default()
     });
