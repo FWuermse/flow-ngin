@@ -1,8 +1,8 @@
-#[cfg(feature = "integration-tests")]
+#![cfg(all(feature = "integration-tests", feature = "ui"))]
+
 mod common;
 
 #[test]
-#[cfg(feature = "integration-tests")]
 fn should_match_card_render() {
     use std::sync::Arc;
 

@@ -26,7 +26,7 @@ use std::{collections::HashSet, fmt::Debug, iter, pin::Pin, sync::Arc};
 use instant::{Duration, Instant};
 
 #[cfg(feature = "integration-tests")]
-use tokio::runtime::Runtime;
+mod integration;
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, DeviceId, MouseButton, WindowEvent},
@@ -43,7 +43,8 @@ use crate::{
     pipelines::transparent::{
         TransparencyUniform, mk_transparency_bind_group, mk_transparency_bind_group_layout,
     },
-    render::{Flat, Geometry, Instanced, Render},
+    profiler,
+    render::{Geometry, GuiBatch, Instanced, Render},
     resources::{Asset, LoadErr, load_assets},
 };
 use wgpu::util::DeviceExt;
@@ -150,6 +151,16 @@ pub enum ImageTestResult {
 ///    (compute, passes that read the depth buffer or the last frame)
 ///
 pub trait GraphicsFlow<S, E: Send> {
+    /// Component name for the F3 profiler. Repeated names are disambiguated automatically.
+    #[cfg(feature = "profiling")]
+    fn profile_name(&self) -> &'static str {
+        profiler::short_name(std::any::type_name::<Self>())
+    }
+
+    /// Final single-sample diagnostics pass, only while the profiler is visible.
+    #[cfg(feature = "profiling")]
+    fn on_overlay(&self, _pass: &mut wgpu::RenderPass<'_>) {}
+
     /// Async preparation before `on_init`; must yield to keep the loader animating.
     fn on_init_async(&mut self, _ctx: InitContext) -> futures::future::LocalBoxFuture<'_, ()> {
         Box::pin(std::future::ready(()))
@@ -359,85 +370,10 @@ impl<'a, State: Default> AppState<State> {
         }
     }
 
-    #[cfg(feature = "integration-tests")]
-    fn get_test_texture(&self, extent3d: wgpu::Extent3d) -> wgpu::Texture {
-        self.ctx.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Golden Image Test Output Texture"),
-            size: extent3d,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.ctx.config.format.add_srgb_suffix(),
-            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-    }
-
-    /// Size and sample count of last frame.
-    #[cfg(feature = "integration-tests")]
-    fn get_test_depth_texture(
-        &mut self,
-        extent3d: wgpu::Extent3d,
-        sample_count: u32,
-    ) -> wgpu::Texture {
-        if let Some(depth) = self
-            .test_depth
-            .as_ref()
-            .filter(|d| d.size() == extent3d && d.sample_count() == sample_count)
-        {
-            return depth.clone();
-        }
-        let depth = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Pick depth texture"),
-            size: extent3d,
-            mip_level_count: 1,
-            sample_count,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            // Readable in the frame stages, like the screen's (`crate::frame`).
-            usage: if sample_count > 1 {
-                if self.ctx.frame.ms_depth_readable {
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
-                } else {
-                    wgpu::TextureUsages::RENDER_ATTACHMENT
-                }
-            } else {
-                wgpu::TextureUsages::COPY_SRC
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-            },
-            view_formats: &[],
-        });
-        self.test_depth = Some(depth.clone());
-        depth
-    }
-
-    #[cfg(feature = "integration-tests")]
-    fn get_with_height(&self) -> (u32, u32) {
-        // The img lib requires divisibility of 256...
-        let width = self.ctx.config.width;
-        let height = self.ctx.config.height;
-        let width_offset = 256 - (width % 256);
-        let height_offset = 256 - (height % 256);
-        let width = width + width_offset;
-        let height = height + height_offset;
-        (width, height)
-    }
-
-    #[cfg(feature = "integration-tests")]
-    fn get_test_3d_extent(&self) -> wgpu::Extent3d {
-        let (width, height) = self.get_with_height();
-        wgpu::Extent3d {
-            width: width,
-            height: height,
-            depth_or_array_layers: 1,
-        }
-    }
-
     fn render<Event: Send>(
         &'a mut self,
         graphics_flows: &mut Vec<Box<dyn GraphicsFlow<State, Event>>>,
-        #[cfg(feature = "integration-tests")] async_runtime: &Runtime,
+        #[cfg(feature = "integration-tests")] async_runtime: &tokio::runtime::Runtime,
         #[cfg(feature = "integration-tests")] event_loop: &winit::event_loop::EventLoopProxy<
             FlowEvent<State, Event>,
         >,
@@ -450,14 +386,17 @@ impl<'a, State: Default> AppState<State> {
             return Ok(());
         }
 
-        let output = match self.get_surface_texture() {
-            Some(tex) => tex,
-            None => return Ok(()),
-        };
+        let output =
+            match profiler::callback(&self.ctx, "Acquire", None, || self.get_surface_texture()) {
+                Some(tex) => tex,
+                None => return Ok(()),
+            };
+        let mut profile = profiler::Recorder::new(&mut self.ctx, graphics_flows);
         let sun_projection = self.ctx.prepare_sun(|| {
-            graphics_flows.iter().find_map(|flow| flow.shadow_projection())
+            graphics_flows
+                .iter()
+                .find_map(|flow| flow.shadow_projection())
         });
-        // TODO: different view for golden img testing
         #[cfg(not(feature = "integration-tests"))]
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.ctx.config.format.add_srgb_suffix()),
@@ -465,37 +404,7 @@ impl<'a, State: Default> AppState<State> {
         });
 
         #[cfg(feature = "integration-tests")]
-        let (tex, msaa_tex, depth) = {
-            let extent3d = self.get_test_3d_extent();
-            let sample_count = self.ctx.anti_aliasing.sample_count();
-            let tex = self.get_test_texture(extent3d.clone());
-            let msaa_tex = if sample_count > 1 {
-                Some(self.ctx.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Test MSAA Color Texture"),
-                    size: extent3d.clone(),
-                    mip_level_count: 1,
-                    sample_count,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: self.ctx.config.format.add_srgb_suffix(),
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                }))
-            } else {
-                None
-            };
-            let depth = self.get_test_depth_texture(extent3d, sample_count);
-            (tex, msaa_tex, depth)
-        };
-
-        // Pre-create views so they live long enough for the render pass
-        #[cfg(feature = "integration-tests")]
-        let tex_view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        #[cfg(feature = "integration-tests")]
-        let msaa_tex_view = msaa_tex
-            .as_ref()
-            .map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
-        #[cfg(feature = "integration-tests")]
-        let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+        let test_frame = self.test_frame();
 
         // A flow may have moved the camera after its uniform was written (`Out::Configure` in
         // `on_update`). Write it again, so the scene is drawn with the camera of this frame.
@@ -516,10 +425,10 @@ impl<'a, State: Default> AppState<State> {
         let mut wrote_lighting = false;
         let encoder = {
             // The flows' own GPU work, per stage (`crate::frame`).
-            let mut work: [Vec<GpuWork<'_>>; 3] = Default::default();
-            for flow in graphics_flows.iter() {
+            let mut work: [Vec<_>; 3] = Default::default();
+            for (id, flow) in graphics_flows.iter().enumerate() {
                 for (i, stage) in FrameStage::ALL.into_iter().enumerate() {
-                    work[i].extend(flow.on_gpu_work(stage));
+                    profiler::collect_work(&mut work[i], &self.ctx, id, flow.as_ref(), stage);
                 }
             }
             let any_work = work.iter().any(|w| !w.is_empty());
@@ -528,10 +437,7 @@ impl<'a, State: Default> AppState<State> {
             #[cfg(not(feature = "integration-tests"))]
             let frame_size = [self.ctx.config.width, self.ctx.config.height];
             #[cfg(feature = "integration-tests")]
-            let frame_size = {
-                let (width, height) = self.get_with_height();
-                [width, height]
-            };
+            let frame_size = test_frame.size();
             let sample_count = self.ctx.anti_aliasing.sample_count();
             let color_format = self.ctx.config.format.add_srgb_suffix();
             // Make what this frame needs before borrowing the context for drawing.
@@ -569,7 +475,7 @@ impl<'a, State: Default> AppState<State> {
                 (&view, ctx.msaa_view.as_ref(), &ctx.depth_texture.view);
             #[cfg(feature = "integration-tests")]
             let (final_view, msaa_view, depth_view) =
-                (&tex_view, msaa_tex_view.as_ref(), &depth_view);
+                (&test_frame.color, test_frame.msaa.as_ref(), &test_frame.depth);
             // The scene resolves into the scene texture when scene targets are on, else the screen.
             let scene_view = frame.scene.as_ref().map(|scene| &scene[frame.current].view);
             let previous_color = frame
@@ -627,14 +533,16 @@ impl<'a, State: Default> AppState<State> {
                     frame.depth_resolve.as_ref(),
                     frame.resolved_depth.as_ref(),
                 ) {
-                    crate::frame::fullscreen_pass(
-                        &ctx.device,
-                        encoder,
-                        pipeline,
-                        depth_view,
-                        None,
-                        Some(&resolved.view),
-                    );
+                    profile.stage(encoder, "Resolve depth", None, |encoder| {
+                        crate::frame::fullscreen_pass(
+                            &ctx.device,
+                            encoder,
+                            pipeline,
+                            depth_view,
+                            None,
+                            Some(&resolved.view),
+                        )
+                    });
                 }
             };
             let main_pass = |encoder: &mut wgpu::CommandEncoder, load: bool, overlay: bool,
@@ -673,7 +581,7 @@ impl<'a, State: Default> AppState<State> {
                             stencil_ops: None,
                         }),
                         occlusion_query_set: None,
-                        timestamp_writes: None,
+                        timestamp_writes: profile.main_pass(overlay, light_load.is_some()),
                         ..Default::default()
                     })
                     .forget_lifetime()
@@ -684,22 +592,23 @@ impl<'a, State: Default> AppState<State> {
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                         label: Some("Render Encoder"),
                     });
+            profile.begin(&mut encoder);
             let [before_scene, after_opaque, after_scene] = work;
-            if !before_scene.is_empty() {
-                let targets = targets(FrameStage::BeforeScene);
-                for work in before_scene {
-                    work(ctx, &targets, &mut encoder);
+            let run_stage = |stage, work: Vec<_>, encoder: &mut wgpu::CommandEncoder| {
+                if !work.is_empty() {
+                    profile.run_work(ctx, &targets(stage), encoder, work);
                 }
-            }
-            {
+            };
+            run_stage(FrameStage::BeforeScene, before_scene, &mut encoder);
+            'scene: {
                 let mut basics: Vec<Instanced> = Vec::new();
                 let mut trans: Vec<(Instanced, TransparencyUniform)> = Vec::new();
-                let mut guis: Vec<Flat> = Vec::new();
+                let mut guis = GuiBatch::default();
                 let mut terrain: Vec<Geometry> = Vec::new();
                 let mut opaque_customs = Vec::new();
                 let mut customs = Vec::new();
-                graphics_flows.iter().for_each(|flow| {
-                    let render = flow.on_render();
+                graphics_flows.iter().enumerate().for_each(|(id, flow)| {
+                    let render = profiler::callback(ctx, "Collect", Some(id), || flow.on_render());
                     render.collect_batches(
                         &mut basics,
                         &mut trans,
@@ -708,12 +617,13 @@ impl<'a, State: Default> AppState<State> {
                         &mut opaque_customs,
                         &mut customs,
                     );
+                    profile.track_draws(opaque_customs.len(), customs.len(), id);
                 });
 
                 // Reuse the batches for both views. Custom draws are FnOnce and stay
                 // in the camera pass unless a flow supplies its own shadow hook.
                 if let Some(map) = ctx.shadow_map() {
-                    map.record(&mut encoder, |pass| {
+                    let draw_shadows = |pass: &mut wgpu::RenderPass<'_>| {
                         for draw in &basics {
                             map.draw_model(pass, draw);
                         }
@@ -727,24 +637,24 @@ impl<'a, State: Default> AppState<State> {
                                 }
                             }
                         }
-                        for flow in graphics_flows.iter() {
-                            flow.on_shadow_render(ctx, sun_projection, pass);
+                        for (id, flow) in graphics_flows.iter().enumerate() {
+                            profile.shadow(id, || flow.on_shadow_render(ctx, sun_projection, pass));
                         }
+                    };
+                    profiler::callback(ctx, "Shadows", None, || {
+                        map.record_pass(&mut encoder, profile.pass("Shadows"), draw_shadows)
                     });
                 }
-                for flow in graphics_flows.iter() {
-                    flow.after_shadows(ctx, &mut encoder);
+                for (id, flow) in graphics_flows.iter().enumerate() {
+                    profile.after_shadows(id, || flow.after_shadows(ctx, &mut encoder));
                 }
 
                 let mut render_pass: wgpu::RenderPass<'_> =
                     main_pass(&mut encoder, false, false, None);
 
                 let lighting_group = ctx.sun_bind_group();
+                let batch = profile.batch(&mut render_pass, "Opaque", basics.len());
                 for instanced in basics {
-                    if instanced.amount == 0 {
-                        log::debug!("you attemted to render instances, nothing drawn to screen.");
-                        continue;
-                    }
                     let Some(amount) = instanced.checked_amount("opaque") else {
                         continue;
                     };
@@ -763,8 +673,10 @@ impl<'a, State: Default> AppState<State> {
                         lighting_group,
                     );
                 }
+                batch.finish(&mut render_pass);
 
                 render_pass.set_pipeline(&ctx.pipelines.terrain);
+                let batch = profile.batch(&mut render_pass, "Terrain", terrain.len());
                 for button in terrain {
                     render_pass.set_vertex_buffer(1, button.instance.slice(..));
                     render_pass.set_bind_group(0, button.group, &[]);
@@ -774,12 +686,13 @@ impl<'a, State: Default> AppState<State> {
                     render_pass.set_index_buffer(button.index.slice(..), wgpu::IndexFormat::Uint16);
                     render_pass.draw_indexed(0..button.amount as u32, 0, 0..1);
                 }
+                batch.finish(&mut render_pass);
 
                 // Custom draws that belong to the opaque phase (they write depth), so the
                 // transparent objects below blend over them.
                 // Preserve flow order. Only pipelines opting in have a second attachment.
                 let mut lit_pass = false;
-                for (lit, custom) in opaque_customs {
+                for (index, (lit, custom)) in opaque_customs.into_iter().enumerate() {
                     let lit = lit && lighting;
                     if lit != lit_pass {
                         drop(render_pass);
@@ -792,27 +705,26 @@ impl<'a, State: Default> AppState<State> {
                         lit_pass = lit;
                         wrote_lighting |= lit;
                     }
-                    custom(ctx, &mut render_pass);
+                    profile.stage(
+                        &mut render_pass,
+                        if lit { "Custom lit" } else { "Custom opaque" },
+                        profile.opaque(index),
+                        |render_pass| custom(ctx, render_pass),
+                    );
                 }
 
                 // Work after the opaque phase runs between two halves of the main pass.
                 if split_after_opaque || lit_pass {
                     drop(render_pass);
                     resolve(&mut encoder);
-                    let targets = targets(FrameStage::AfterOpaque);
-                    for work in after_opaque {
-                        work(ctx, &targets, &mut encoder);
-                    }
+                    run_stage(FrameStage::AfterOpaque, after_opaque, &mut encoder);
                     render_pass = main_pass(&mut encoder, true, false, None);
                 }
 
                 render_pass.set_pipeline(&ctx.pipelines.transparent);
                 let transparency_layout = mk_transparency_bind_group_layout(&ctx.device);
+                let batch = profile.batch(&mut render_pass, "Transparent", trans.len());
                 for (instanced, transparency) in trans {
-                    if instanced.amount == 0 {
-                        log::debug!("you attemted to render instances, nothing drawn to screen.");
-                        continue;
-                    }
                     let Some(amount) = instanced.checked_amount("transparent") else {
                         continue;
                     };
@@ -837,131 +749,73 @@ impl<'a, State: Default> AppState<State> {
                         lighting_group,
                     );
                 }
+                batch.finish(&mut render_pass);
 
                 if let (Some(temporal), Some(config)) = (&frame.temporal, taa) {
                     drop(render_pass);
-                    temporal.resolve(ctx, &mut encoder, depth_view, output, view_proj, config);
+                    profile.stage(&mut encoder, "TAA", None, |encoder| {
+                        temporal.resolve(ctx, encoder, depth_view, output, view_proj, config)
+                    });
+                    if guis.is_empty() && customs.is_empty() {
+                        break 'scene;
+                    }
                     render_pass = main_pass(&mut encoder, true, true, None);
                 }
-                render_pass.set_pipeline(&ctx.pipelines.gui);
-                render_pass.set_bind_group(1, &ctx.screen_size.bind_group, &[]);
-                for flat in &guis {
-                    crate::render::draw_flat(&mut render_pass, flat);
-                }
-
-                for custom in customs {
-                    custom(ctx, &mut render_pass);
+                let separate_ui = frame.temporal.is_some();
+                guis.draw(ctx, &mut render_pass, Some(&profile));
+                for (index, custom) in customs.into_iter().enumerate() {
+                    profile.stage(
+                        &mut render_pass,
+                        if separate_ui { "Custom UI" } else { "Custom" },
+                        profile.custom(index),
+                        |render_pass| custom(ctx, render_pass),
+                    );
                 }
             }
             // The depth of the whole scene, for `AfterScene` and for the next frame's
             // `BeforeScene` (with anti-aliasing; a no-op otherwise).
             resolve(&mut encoder);
-            if !after_scene.is_empty() {
-                let targets = targets(FrameStage::AfterScene);
-                for work in after_scene {
-                    work(ctx, &targets, &mut encoder);
-                }
-            }
+            run_stage(FrameStage::AfterScene, after_scene, &mut encoder);
             // With scene targets, the scene was drawn into an engine texture: copy it to the screen.
             if let (Some(scene_view), Some(blit)) = (scene_view, frame.blit.as_ref()) {
-                crate::frame::fullscreen_pass(
-                    &ctx.device,
-                    &mut encoder,
-                    blit,
-                    scene_view,
-                    Some(final_view),
-                    None,
-                );
+                profile.stage(&mut encoder, "Blit", None, |encoder| {
+                    crate::frame::fullscreen_pass(
+                        &ctx.device,
+                        encoder,
+                        blit,
+                        scene_view,
+                        Some(final_view),
+                        None,
+                    )
+                });
             }
+            profile.finish(graphics_flows, &mut encoder, final_view);
             encoder
         };
         self.ctx.frame.lighting_view = wrote_lighting.then_some(view_proj);
         self.ctx.frame.finish(view_proj);
         #[cfg(feature = "integration-tests")]
-        let mut encoder = encoder;
+        let (encoder, output_buffer) = test_frame.copy(&self.ctx.device, encoder);
+
+        let commands = encoder.finish();
+        profile.recorded();
+        profiler::callback(&self.ctx, "Submit", None, || {
+            self.ctx.queue.submit(iter::once(commands))
+        });
 
         #[cfg(feature = "integration-tests")]
-        let output_buffer = {
-            let u32_size = std::mem::size_of::<u32>() as u32;
-            let (width, height) = self.get_with_height();
-            let output_buffer_size = (u32_size * (width) * (height)) as wgpu::BufferAddress;
-            let output_buffer_desc = wgpu::BufferDescriptor {
-                size: output_buffer_size,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                label: None,
-                mapped_at_creation: false,
-            };
-            let output_buffer = self.ctx.device.create_buffer(&output_buffer_desc);
-            encoder.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo {
-                    aspect: wgpu::TextureAspect::All,
-                    texture: &tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                },
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &output_buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(u32_size * (width)),
-                        rows_per_image: Some(height),
-                    },
-                },
-                self.get_test_3d_extent(),
-            );
-            output_buffer
-        };
+        test_frame.check(
+            self,
+            graphics_flows,
+            output_buffer,
+            async_runtime,
+            event_loop,
+        );
 
-        self.ctx.queue.submit(iter::once(encoder.finish()));
-
-        #[cfg(feature = "integration-tests")]
-        let fut_img = async {
-            let (tx, rx) = futures_intrusive::channel::shared::oneshot_channel();
-            let buffer_slice = output_buffer.slice(..);
-            buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
-                tx.send(result).unwrap();
-            });
-            self.ctx
-                .device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(Duration::from_secs(3)),
-                })
-                .unwrap();
-            rx.receive().await.unwrap().unwrap();
-            let data = buffer_slice
-                .get_mapped_range()
-                .expect("GPU readback buffer must be mapped");
-            let (width, height) = self.get_with_height();
-            let buffer =
-                image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, data).unwrap();
-            buffer
-        };
-        #[cfg(feature = "integration-tests")]
-        {
-            use std::convert::identity;
-
-            let mut img: image::ImageBuffer<image::Rgba<u8>, wgpu::BufferView> =
-                async_runtime.block_on(fut_img);
-            let state = &mut self.state;
-            let all_passed = graphics_flows
-                .iter_mut()
-                .map(|flow| flow.render_to_texture(&self.ctx, state, &mut img))
-                .map(|res| match res {
-                    Err(e) => panic!("{}", e),
-                    Ok(ImageTestResult::Passed) => true,
-                    Ok(ImageTestResult::Failed) => panic!("Assertion failed"),
-                    Ok(ImageTestResult::Waiting) => false,
-                })
-                .all(identity);
-            if all_passed {
-                event_loop
-                    .send_event(FlowEvent::Exit)
-                    .expect("All assertions passed but the winit event-loop could not safely exit")
-            }
-        }
-
-        self.ctx.queue.present(output);
+        profiler::callback(&self.ctx, "Present", None, || {
+            self.ctx.queue.present(output)
+        });
+        profile.present();
         Ok(())
     }
 }
@@ -1081,6 +935,56 @@ impl<S: 'static, E: Send + 'static> std::task::Wake for TaskWake<S, E> {
 }
 
 impl<State: Default + 'static, Event: Send + 'static> App<State, Event> {
+    /// Deliver one hook and apply its output before the next flow sees the event.
+    fn dispatch_to(
+        &mut self,
+        id: usize,
+        name: &'static str,
+        call: impl FnOnce(
+            &mut dyn GraphicsFlow<State, Event>,
+            &Context,
+            &mut State,
+        ) -> Out<State, Event>,
+    ) {
+        let (Some(state), Some(flow)) = (&mut self.state, self.graphics_flows.get_mut(id)) else {
+            return;
+        };
+        let out = profiler::callback(&state.ctx, name, Some(id), || {
+            call(flow.as_mut(), &state.ctx, &mut state.state)
+        });
+        handle_flow_output(
+            #[cfg(not(target_arch = "wasm32"))]
+            &self.async_runtime,
+            &mut state.state,
+            &mut state.ctx,
+            self.proxy.clone(),
+            id,
+            out,
+        );
+    }
+
+    fn broadcast(
+        &mut self,
+        name: &'static str,
+        mut call: impl FnMut(
+            &mut dyn GraphicsFlow<State, Event>,
+            &Context,
+            &mut State,
+        ) -> Out<State, Event>,
+    ) {
+        for id in 0..self.graphics_flows.len() {
+            self.dispatch_to(id, name, &mut call);
+        }
+    }
+
+    fn click(&mut self, pick_id: PickId, owners: &HashSet<usize>) {
+        for &id in owners {
+            self.dispatch_to(id, "Click", |flow, ctx, state| {
+                flow.on_click(ctx, state, pick_id)
+            });
+        }
+    }
+
     fn start_loading(&mut self, mut state: AppState<State>) {
         let constructors = self.constructors.take().unwrap_or_default();
         let (startup, task) = Startup::new(&state.ctx, constructors, self.proxy.clone());
@@ -1114,6 +1018,7 @@ impl<State: Default + 'static, Event: Send + 'static> App<State, Event> {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         #[cfg(not(target_arch = "wasm32"))]
         drop(self.local_tasks.take());
+        profiler::install(&mut self.graphics_flows);
         let state = self.state.as_mut().expect("Loading requires a GPU context");
         for (flow_id, flow) in self.graphics_flows.iter_mut().enumerate() {
             let out = flow.on_init(&mut state.ctx, &mut state.state);
@@ -1145,6 +1050,11 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
         }
         #[allow(unused_mut)]
         let mut window_attributes = Window::default_attributes();
+
+        #[cfg(feature = "integration-tests")]
+        {
+            window_attributes = window_attributes.with_inner_size(integration::IMAGE_SIZE);
+        }
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -1211,20 +1121,7 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
             FlowEvent::Id((pick_id, flow_ids)) => {
                 if let Some(state) = &mut self.state {
                     state.ctx.mouse.toggle(PickId(pick_id));
-                    flow_ids.into_iter().for_each(|flow_id| {
-                        if let Some(flow) = self.graphics_flows.get_mut(flow_id) {
-                            let out = flow.on_click(&state.ctx, &mut state.state, PickId(pick_id));
-                            handle_flow_output(
-                                #[cfg(not(target_arch = "wasm32"))]
-                                &self.async_runtime,
-                                &mut state.state,
-                                &mut state.ctx,
-                                self.proxy.clone(),
-                                flow_id,
-                                out,
-                            );
-                        }
-                    });
+                    self.click(PickId(pick_id), &flow_ids);
                 }
             }
             FlowEvent::Loaded {
@@ -1232,28 +1129,17 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                 event,
                 result,
             } => {
-                if let Some(state) = &mut self.state {
-                    #[cfg(feature = "audio")]
-                    if let Ok(assets) = &result {
-                        for asset in assets {
-                            if let crate::resources::AssetSource::Sound(sound) = &asset.source {
-                                state.ctx.audio.insert_cached(&asset.path, sound);
-                            }
+                #[cfg(feature = "audio")]
+                if let (Some(state), Ok(assets)) = (&mut self.state, &result) {
+                    for asset in assets {
+                        if let crate::resources::AssetSource::Sound(sound) = &asset.source {
+                            state.ctx.audio.insert_cached(&asset.path, sound);
                         }
                     }
-                    if let Some(flow) = self.graphics_flows.get_mut(recipient) {
-                        let out = flow.on_load(&state.ctx, &mut state.state, event, result);
-                        handle_flow_output(
-                            #[cfg(not(target_arch = "wasm32"))]
-                            &self.async_runtime,
-                            &mut state.state,
-                            &mut state.ctx,
-                            self.proxy.clone(),
-                            recipient,
-                            out,
-                        );
-                    }
                 }
+                self.dispatch_to(recipient, "Load delivery", |flow, ctx, state| {
+                    flow.on_load(ctx, state, event, result)
+                });
             }
             #[cfg(feature = "audio")]
             FlowEvent::SoundLoaded { path, sound } => {
@@ -1262,22 +1148,17 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                 }
             }
             FlowEvent::Custom(custom_event) => {
-                if let Some(state) = &mut self.state {
-                    // Each flow sees the events the previous flow forwarded.
+                if self.state.is_some() {
+                    // Each flow sees just the events the previous flow forwarded.
                     let mut events = vec![custom_event];
-                    for (flow_id, flow) in self.graphics_flows.iter_mut().enumerate() {
+                    for id in 0..self.graphics_flows.len() {
                         for event in std::mem::take(&mut events) {
-                            let out = flow.on_custom_events(&state.ctx, &mut state.state, event);
-                            let out = take_forwarded(out, &mut events);
-                            handle_flow_output(
-                                #[cfg(not(target_arch = "wasm32"))]
-                                &self.async_runtime,
-                                &mut state.state,
-                                &mut state.ctx,
-                                self.proxy.clone(),
-                                flow_id,
-                                out,
-                            );
+                            self.dispatch_to(id, "Event", |flow, ctx, state| {
+                                take_forwarded(
+                                    flow.on_custom_events(ctx, state, event),
+                                    &mut events,
+                                )
+                            });
                         }
                         if events.is_empty() {
                             break;
@@ -1312,6 +1193,9 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
             Some(state) => state,
             None => return,
         };
+        if profiler::device(&mut state.ctx, &event) {
+            return;
+        }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
             let ctx = &mut state.ctx;
             ctx.camera
@@ -1319,22 +1203,9 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                 .handle_mouse_motion(dx, dy, &ctx.mouse.pressed);
             ctx.camera.controller.handle_raw_motion(dx, dy);
         }
-        self.graphics_flows
-            .iter_mut()
-            .enumerate()
-            .for_each(|(flow_id, f)| {
-                let events = f.on_device_events(&state.ctx, &mut state.state, &event);
-                let proxy = self.proxy.clone();
-                handle_flow_output(
-                    #[cfg(not(target_arch = "wasm32"))]
-                    &self.async_runtime,
-                    &mut state.state,
-                    &mut state.ctx,
-                    proxy,
-                    flow_id,
-                    events,
-                );
-            });
+        self.broadcast("Device", |flow, ctx, state| {
+            flow.on_device_events(ctx, state, &event)
+        });
     }
 
     fn window_event(
@@ -1371,6 +1242,10 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
             return;
         }
 
+        // Handle profiler clicks before updating the camera, game flows or pick buffer.
+        if profiler::window(&mut state.ctx, &event) {
+            return;
+        }
         // general stuff
         state.ctx.camera.controller.handle_window_events(&event);
 
@@ -1394,26 +1269,14 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
             state.resize(size.width, size.height);
         }
 
-        self.graphics_flows
-            .iter_mut()
-            .enumerate()
-            .for_each(|(flow_id, f)| {
-                let events = f.on_window_events(&state.ctx, &mut state.state, &event);
-                let proxy = self.proxy.clone();
-                handle_flow_output(
-                    #[cfg(not(target_arch = "wasm32"))]
-                    &self.async_runtime,
-                    &mut state.state,
-                    &mut state.ctx,
-                    proxy,
-                    flow_id,
-                    events,
-                );
-            });
+        self.broadcast("Window", |flow, ctx, state| {
+            flow.on_window_events(ctx, state, &event)
+        });
 
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
+                let Some(state) = &mut self.state else { return };
                 let dt = self.last_time.elapsed();
                 self.last_time = Instant::now();
                 self.time_since_tick += dt;
@@ -1429,24 +1292,10 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                         if self.time_since_tick
                             >= Duration::from_millis(state.ctx.tick_duration_millis)
                         {
-                            self.graphics_flows
-                                .iter_mut()
-                                .enumerate()
-                                .for_each(|(flow_id, f)| {
-                                    let events = f.on_tick(&state.ctx, &mut state.state);
-                                    let proxy = self.proxy.clone();
-                                    handle_flow_output(
-                                        #[cfg(not(target_arch = "wasm32"))]
-                                        &self.async_runtime,
-                                        &mut state.state,
-                                        &mut state.ctx,
-                                        proxy,
-                                        flow_id,
-                                        events,
-                                    );
-                                });
+                            self.broadcast("Tick", |flow, ctx, state| flow.on_tick(ctx, state));
                             self.time_since_tick = Duration::from_millis(0);
                         }
+                        let Some(state) = &mut self.state else { return };
                         // Update the camera
                         state
                             .ctx
@@ -1472,22 +1321,7 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                             bytemuck::cast_slice(&[state.ctx.camera.uniform]),
                         );
                         // Update custom stuff
-                        self.graphics_flows
-                            .iter_mut()
-                            .enumerate()
-                            .for_each(|(flow_id, f)| {
-                                let events = f.on_update(&state.ctx, &mut state.state, dt);
-                                let proxy = self.proxy.clone();
-                                handle_flow_output(
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    &self.async_runtime,
-                                    &mut state.state,
-                                    &mut state.ctx,
-                                    proxy,
-                                    flow_id,
-                                    events,
-                                );
-                            });
+                        self.broadcast("Update", |flow, ctx, state| flow.on_update(ctx, state, dt));
                     }
                     Err(e) => {
                         log::error!("Unable to render: {}", e);
@@ -1512,26 +1346,10 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
                                 #[cfg(target_arch = "wasm32")]
                                 self.proxy.clone(),
                             ) {
-                                flow_ids.clone().into_iter().for_each(|flow_id| {
-                                    self.graphics_flows.get_mut(flow_id).map(|flow| {
-                                        let events = flow.on_click(
-                                            &state.ctx,
-                                            &mut state.state,
-                                            PickId(pick_id),
-                                        );
-                                        let proxy = self.proxy.clone();
-                                        handle_flow_output(
-                                            #[cfg(not(target_arch = "wasm32"))]
-                                            &self.async_runtime,
-                                            &mut state.state,
-                                            &mut state.ctx,
-                                            proxy,
-                                            flow_id,
-                                            events,
-                                        );
-                                    });
-                                });
-                                state.ctx.mouse.toggle(PickId(pick_id));
+                                self.click(PickId(pick_id), &flow_ids);
+                                if let Some(state) = &mut self.state {
+                                    state.ctx.mouse.toggle(PickId(pick_id));
+                                }
                                 if flow_ids.len() > 1 && pick_id != PickId::default().0 {
                                     log::warn!(
                                         "Multiple flows (incides {:?}) want to react to the render ID {}.",
@@ -1554,6 +1372,14 @@ impl<State: 'static + Default, Event: Send + 'static> ApplicationHandler<FlowEve
     }
 }
 
+// Keep the job alive from scheduling until the whole batch completes or is cancelled.
+async fn resolve_all<F: Future + ?Sized>(
+    futures: Vec<Box<F>>,
+    _job: profiler::Job,
+) -> Vec<F::Output> {
+    futures::future::join_all(futures.into_iter().map(Box::into_pin)).await
+}
+
 fn handle_flow_output<State, Event: Send>(
     #[cfg(not(target_arch = "wasm32"))] async_runtime: &tokio::runtime::Runtime,
     state: &mut State,
@@ -1565,42 +1391,30 @@ fn handle_flow_output<State, Event: Send>(
     match out {
         // Send the events passed by the user to winit
         Out::FutEvent(futures) => {
-            let fut =
-                async move { futures::future::join_all(futures.into_iter().map(Pin::from)).await };
+            let fut = resolve_all(futures, profiler::job(ctx, recipient, "Events"));
+            let task = async move {
+                for event in fut.await {
+                    assert!(
+                        proxy.send_event(FlowEvent::Custom(event)).is_ok(),
+                        "Event loop closed before all events could be processed"
+                    );
+                }
+            };
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                async_runtime.spawn(async move {
-                    let resolved = fut.await;
-                    resolved.into_iter().for_each(|event| {
-                        let err = proxy.send_event(FlowEvent::Custom(event));
-                        if let Err(err) = err {
-                            log::error!("{}", err);
-                            panic!("Event loop was cloesed before all events could be processed.")
-                        }
-                    });
-                });
-            }
-
+            async_runtime.spawn(task);
             #[cfg(target_arch = "wasm32")]
-            {
-                wasm_bindgen_futures::spawn_local(async move {
-                    let resolved = fut.await;
-                    for event in resolved {
-                        assert!(proxy.send_event(FlowEvent::Custom(event)).is_ok());
-                    }
-                });
-            }
+            wasm_bindgen_futures::spawn_local(task);
         }
         // Mutate the state if the arch supports async, create an event otherwise
         Out::FutFn(futures) => {
-            let events: Vec<Pin<Box<dyn Future<Output = Box<dyn FnOnce(&mut State)>>>>> =
-                futures.into_iter().map(Pin::from).collect();
-            let fut = async move { futures::future::join_all(events.into_iter()).await };
+            let fut = resolve_all(futures, profiler::job(ctx, recipient, "Mutations"));
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let resolved: Vec<Box<dyn FnOnce(&mut State)>> = async_runtime.block_on(fut);
+                let resolved = profiler::callback(ctx, "Blocking wait", Some(recipient), || {
+                    async_runtime.block_on(fut)
+                });
                 resolved.into_iter().for_each(|mutation| {
-                    mutation(state);
+                    profiler::callback(ctx, "Apply", Some(recipient), || mutation(state));
                 });
             }
 
@@ -1618,6 +1432,7 @@ fn handle_flow_output<State, Event: Send>(
             #[cfg(not(target_arch = "wasm32"))]
             async_runtime,
             InitContext::from(&*ctx),
+            profiler::job(ctx, recipient, "Load"),
             proxy,
             recipient,
             vec![(path, pick_id)],
@@ -1627,12 +1442,13 @@ fn handle_flow_output<State, Event: Send>(
             #[cfg(not(target_arch = "wasm32"))]
             async_runtime,
             InitContext::from(&*ctx),
+            profiler::job(ctx, recipient, "Load"),
             proxy,
             recipient,
             paths,
             Some(event),
         ),
-        Out::Configure(f) => f(ctx),
+        Out::Configure(f) => profiler::configure_flow(ctx, recipient, f),
         Out::Forward(_) => {
             log::warn!("Out::Forward only has an effect when used from on_custom_events hook.");
         }
@@ -1644,6 +1460,7 @@ fn handle_flow_output<State, Event: Send>(
                     async_runtime,
                     proxy,
                     ctx.audio.decoder(),
+                    profiler::job(ctx, recipient, "Sound"),
                     path,
                 );
             }
@@ -1685,6 +1502,7 @@ fn take_forwarded<S, E: Send>(out: Out<S, E>, forwarded: &mut Vec<E>) -> Out<S, 
 fn spawn_load<State: 'static, Event: Send + 'static>(
     #[cfg(not(target_arch = "wasm32"))] async_runtime: &tokio::runtime::Runtime,
     gpu: InitContext,
+    job: profiler::Job,
     proxy: winit::event_loop::EventLoopProxy<FlowEvent<State, Event>>,
     recipient: usize,
     paths: Vec<(String, PickId)>,
@@ -1692,6 +1510,7 @@ fn spawn_load<State: 'static, Event: Send + 'static>(
 ) {
     let task = async move {
         let result = load_assets(paths, gpu).await;
+        job.finish();
         if proxy
             .send_event(FlowEvent::Loaded {
                 recipient,
@@ -1715,6 +1534,7 @@ fn spawn_sound_load<State: 'static, Event: Send + 'static>(
     #[cfg(not(target_arch = "wasm32"))] async_runtime: &tokio::runtime::Runtime,
     proxy: winit::event_loop::EventLoopProxy<FlowEvent<State, Event>>,
     decoder: crate::audio::Decoder,
+    job: profiler::Job,
     path: String,
 ) {
     let task = async move {
@@ -1722,6 +1542,7 @@ fn spawn_sound_load<State: 'static, Event: Send + 'static>(
             Ok(bytes) => decoder.decode(bytes).await,
             Err(err) => Err(err),
         };
+        job.finish();
         let sound = sound
             .inspect_err(|err| log::error!("Failed to load sound {path}: {err:#}"))
             .ok();
@@ -1787,6 +1608,7 @@ pub fn run_with<State: 'static + Default, Event: Send + 'static>(
     #[cfg(not(feature = "integration-tests"))]
     let event_loop: EventLoop<FlowEvent<State, Event>> = EventLoop::with_user_event().build()?;
 
+    let run_config = profiler::configure(run_config);
     let app: App<State, Event> = App::new(&event_loop, constructors, run_config);
 
     #[cfg(not(target_arch = "wasm32"))]

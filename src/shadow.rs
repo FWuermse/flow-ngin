@@ -226,9 +226,6 @@ impl ShadowMap {
     }
 
     pub(crate) fn draw_model(&self, pass: &mut RenderPass<'_>, draw: &Instanced<'_>) {
-        if draw.amount == 0 {
-            return;
-        }
         let Some(count) = draw.checked_amount("shadow") else {
             return;
         };
@@ -255,8 +252,18 @@ impl ShadowMap {
 
     /// Record a single clear and all depth draws. Also usable for offscreen captures.
     pub fn record(&self, encoder: &mut CommandEncoder, draw: impl FnOnce(&mut RenderPass<'_>)) {
+        self.record_pass(encoder, None, draw);
+    }
+
+    pub(crate) fn record_pass(
+        &self,
+        encoder: &mut CommandEncoder,
+        timestamp_writes: Option<RenderPassTimestampWrites<'_>>,
+        draw: impl FnOnce(&mut RenderPass<'_>),
+    ) {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("sun shadows"),
+            timestamp_writes,
             color_attachments: &[],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &self.view,

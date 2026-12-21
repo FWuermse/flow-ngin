@@ -1,8 +1,8 @@
-#[cfg(feature = "integration-tests")]
+#![cfg(all(feature = "integration-tests", feature = "ui"))]
+
 mod common;
 
 #[test]
-#[cfg(feature = "integration-tests")]
 fn atlas_should_not_bleed_neighbouring_cell_colors() {
     use std::sync::Arc;
 

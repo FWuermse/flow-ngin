@@ -1,4 +1,4 @@
-use crate::{data_structures::model, pick::PickId, pipelines::pick_gui::mk_bind_group_layout};
+use crate::{data_structures::model, pick::PickId};
 
 use wgpu::util::DeviceExt;
 
@@ -53,8 +53,9 @@ pub fn load_pick_model(
     Ok(model)
 }
 
+#[cfg(feature = "ui")]
 pub fn load_pick_texture(id: PickId, device: &wgpu::Device) -> wgpu::BindGroup {
-    let texture_bind_group_layout = mk_bind_group_layout(device);
+    let texture_bind_group_layout = crate::pipelines::pick_gui::mk_bind_group_layout(device);
     let color = id.0;
     // cutting the significant bits is intended in this conversion
     let r = color as u8;

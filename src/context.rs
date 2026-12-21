@@ -10,16 +10,15 @@ use crate::{
     frame::{FrameState, RunConfig, SceneTargets},
     pick::PickId,
     pipelines::{
-        basic::mk_basic_pipeline,
-        gui::{mk_gui_pipeline, mk_screen_size_bind_group, mk_screen_size_bind_group_layout},
-        pick::mk_pick_pipeline,
-        pick_gui::mk_gui_pick_pipeline,
-        terrain::mk_terrain_pipeline,
+        basic::mk_basic_pipeline, pick::mk_pick_pipeline, terrain::mk_terrain_pipeline,
         transparent::mk_transparent_pipeline,
     },
     render::Render,
     sun::{Sun, SunResources},
 };
+
+#[cfg(feature = "ui")]
+use crate::pipelines::{gui, pick_gui};
 
 pub trait GPUResource<'a, 'pass> {
     fn write_to_buffer(&mut self, queue: &wgpu::Queue, device: &wgpu::Device);
@@ -110,9 +109,11 @@ pub struct Pipelines {
     pub basic_tiled: wgpu::RenderPipeline,
     pub basic_tiled_cw: wgpu::RenderPipeline,
     pub pick: wgpu::RenderPipeline,
+    #[cfg(feature = "ui")]
     pub gui: wgpu::RenderPipeline,
     pub transparent: wgpu::RenderPipeline,
     pub terrain: wgpu::RenderPipeline,
+    #[cfg(feature = "ui")]
     pub flat_pick: wgpu::RenderPipeline,
 }
 
@@ -122,12 +123,11 @@ impl Pipelines {
         config: &wgpu::SurfaceConfiguration,
         sun: &SunResources,
         camera: &CameraResources,
-        screen: &ScreenSizeResources,
+        #[cfg(feature = "ui")] screen: &ScreenSizeResources,
         samples: u32,
     ) -> Self {
         let camera = &camera.bind_group_layout;
         let sun = &sun.layout;
-        let screen = &screen.bind_group_layout;
         let basic =
             |face, tiled| mk_basic_pipeline(device, config, face, tiled, sun, camera, samples);
         Self {
@@ -136,19 +136,46 @@ impl Pipelines {
             basic_tiled: basic(wgpu::FrontFace::Ccw, true),
             basic_tiled_cw: basic(wgpu::FrontFace::Cw, true),
             pick: mk_pick_pipeline(device, camera),
-            gui: mk_gui_pipeline(device, config, screen, samples),
+            #[cfg(feature = "ui")]
+            gui: gui::mk_gui_pipeline(device, config, &screen.bind_group_layout, samples),
             transparent: mk_transparent_pipeline(device, config, sun, camera, samples),
             terrain: mk_terrain_pipeline(device, config, camera, sun, samples, 8),
-            flat_pick: mk_gui_pick_pipeline(device, screen),
+            #[cfg(feature = "ui")]
+            flat_pick: pick_gui::mk_gui_pick_pipeline(device, &screen.bind_group_layout),
         }
     }
 }
 
+#[cfg(feature = "ui")]
 #[derive(Debug)]
 pub struct ScreenSizeResources {
     pub buffer: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
     pub bind_group_layout: wgpu::BindGroupLayout,
+}
+
+#[cfg(feature = "ui")]
+impl ScreenSizeResources {
+    fn new(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> Self {
+        let dimensions = [config.width as f32, config.height as f32, 0.0, 0.0];
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Screen Size Uniform Buffer"),
+            contents: bytemuck::cast_slice(&dimensions),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bind_group_layout = gui::mk_screen_size_bind_group_layout(device);
+        let bind_group = gui::mk_screen_size_bind_group(device, &buffer, &bind_group_layout);
+        Self {
+            buffer,
+            bind_group,
+            bind_group_layout,
+        }
+    }
+
+    fn resize(&self, queue: &wgpu::Queue, width: u32, height: u32) {
+        let dimensions = [width as f32, height as f32, 0.0, 0.0];
+        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&dimensions));
+    }
 }
 
 /// A depth attachment of `size` with `sample_count` samples.
@@ -173,6 +200,8 @@ pub(crate) fn scene_depth_texture(
 
 #[derive(Debug)]
 pub struct Context {
+    #[cfg(feature = "profiling")]
+    pub(crate) profile: crate::profiler::Profile,
     pub window: Arc<Window>,
     pub(crate) depth_texture: texture::Texture,
     /// The stages' bookkeeping and textures (`frame.rs`).
@@ -194,6 +223,7 @@ pub struct Context {
     pub(crate) sun_gpu: SunResources,
     pub(crate) shadows: Option<crate::shadow::ShadowMap>,
     pub pipelines: Pipelines,
+    #[cfg(feature = "ui")]
     pub screen_size: ScreenSizeResources,
     #[cfg(feature = "audio")]
     pub audio: crate::audio::Audio,
@@ -351,27 +381,14 @@ impl Context {
             a: 1.0,
         };
 
-        // Screen size uniform is shared by GUI and GUI pick pipelines
-        let screen_size_data = [config.width as f32, config.height as f32, 0.0f32, 0.0f32];
-        let screen_size_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Screen Size Uniform Buffer"),
-            contents: bytemuck::cast_slice(&screen_size_data),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let screen_size_bind_group_layout = mk_screen_size_bind_group_layout(&device);
-        let screen_size_bind_group =
-            mk_screen_size_bind_group(&device, &screen_size_buffer, &screen_size_bind_group_layout);
-        let screen_size = ScreenSizeResources {
-            buffer: screen_size_buffer,
-            bind_group: screen_size_bind_group,
-            bind_group_layout: screen_size_bind_group_layout,
-        };
-
+        #[cfg(feature = "ui")]
+        let screen_size = ScreenSizeResources::new(&device, &config);
         let pipelines = Pipelines::new(
             &device,
             &config,
             &sun_gpu,
             &camera,
+            #[cfg(feature = "ui")]
             &screen_size,
             sample_count,
         );
@@ -384,6 +401,8 @@ impl Context {
         let tick_duration_millis = 500;
 
         Ok(Self {
+            #[cfg(feature = "profiling")]
+            profile: Default::default(),
             anti_aliasing,
             #[cfg(feature = "audio")]
             audio: crate::audio::Audio::new(),
@@ -402,6 +421,7 @@ impl Context {
             pipelines,
             projection,
             queue,
+            #[cfg(feature = "ui")]
             screen_size,
             surface,
             tick_duration_millis,
@@ -451,12 +471,8 @@ impl Context {
         self.projection.resize(width, height);
         self.surface.configure(&self.device, &self.config);
         self.refresh_attachments();
-        let dimensions = [width as f32, height as f32, 0.0, 0.0];
-        self.queue.write_buffer(
-            &self.screen_size.buffer,
-            0,
-            bytemuck::cast_slice(&dimensions),
-        );
+        #[cfg(feature = "ui")]
+        self.screen_size.resize(&self.queue, width, height);
     }
 
     fn refresh_attachments(&mut self) {
@@ -500,6 +516,7 @@ impl Context {
                 &self.config,
                 &self.sun_gpu,
                 &self.camera,
+                #[cfg(feature = "ui")]
                 &self.screen_size,
                 aa.sample_count(),
             );

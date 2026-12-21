@@ -29,6 +29,9 @@ pub mod frame;
 mod loading;
 pub mod pick;
 pub mod pipelines;
+#[cfg_attr(not(feature = "profiling"), path = "profiling/disabled.rs")]
+pub mod profiling;
+pub use profiling as profiler;
 pub mod render;
 pub mod resources;
 pub mod shadow;

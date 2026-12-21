@@ -45,11 +45,11 @@ You may want to use this engine if:
 - [x] Shading
   - [x] Blinn-Phong
   - [x] Normal Map support
-- [ ] Shadows
+- [x] Shadows
 - [x] Picking 
 - [x] Ray casting
 - [ ] Terrain generation
-  - [x] Multi-texture Terrain
+  - [ ] Multi-texture Terrain
   - [ ] Deterministic Terrain generation
   - [ ] Seed as input parameter
 - [x] User Interface
@@ -57,118 +57,19 @@ You may want to use this engine if:
   - [x] Icons (including transparency)
   - [x] Responsiveness
 
-## Sun shadows
+## Optional engine features
 
-Standard materials use one directional sun even when shadows are disabled.
-Set the light in any flow's `on_init`. Colours are linear RGB. Ambient light
-remains visible when direct intensity is zero or an object is in shadow.
+Enable the features you need on your `flow-ngin` dependency. Cargo combines
+the features requested by all dependencies in the same build.
 
-```rust
-use flow_ngin::{shadow::ShadowConfig, sun::Sun};
-
-ctx.sun = Sun {
-    direction: [-0.55, 0.68, 0.47], // World-space direction towards the sun
-    color: [1.0, 0.98, 0.9],
-    intensity: 1.0,
-    ambient_color: [0.62, 0.69, 0.79],
-    ambient_strength: 0.1,
-};
-
-// Optional. One map serves the whole scene.
-ctx.configure_shadows(ShadowConfig {
-    resolution: 2048,
-    distance: 512.0, // Full width of the camera-following square in world units
-    ..Default::default()
-});
-```
-
-| Render type | Casts | Receives |
-|---|---|---|
-| `Default`, `Defaults` | Yes, with the same 0.5 texture alpha cutoff | Yes |
-| `Terrain` | Yes | Yes |
-| `Transparent`, `Transparents` | Only with `transparent_casters: true` | Yes |
-| `GUI` | No | No |
-
-This also applies inside `Render::Composed`. Transparent casting skips zero opacity and
-uses a solid cutout shadow for the remaining instances. Only submitted instances can
-cast. If you cull objects in your flow, keep offscreen objects whose shadows reach the camera view.
-
-`ctx.disable_shadows()` releases the shadow map and leaves every sun setting unchanged.
-
-**Migrating an existing flow** — Replace writes to `ctx.light.uniform` with changes
-to `ctx.sun`. The direction points towards the sun in world space. A position
-relative to the world origin only gives the same direction at the origin.
-Replace `light_update` with a change in `on_update` using `Out::Configure`.
-
-```rust
-Out::Configure(Box::new(move |ctx| {
-    ctx.sun.direction = direction;
-    ctx.sun.intensity = daylight;
-}))
-```
-
-The built-in rotating point light and its mesh pipeline have been removed.
-For custom draws using the standard material pipelines, pass `ctx.sun_bind_group()`
-as group 2. A custom shader that declared the old light uniform needs the new
-[shared WGSL bindings](src/pipelines/sun.wgsl).
-
-The engine collects draws once and renders one depth map after `FrameStage::BeforeScene`.
-Custom pipelines can add depth draws in `GraphicsFlow::on_shadow_render` using the
-supplied projection and `shadow::FORMAT` at one sample. The first `shadow_projection`
-override sets the projection for the frame. Use `after_shadows` for compute work
-that needs the finished map. The map is available via `ctx.shadow_map()`.
-
-## Audio
-
-Enable the `audio` feature. Like every other side effect, sounds are requested by returning an `Out` from a flow hook.
-Files are loaded from `assets/` and cached on first use:
-
-```rust
-use flow_ngin::audio::{AudioCmd, PlaySettings, SoundId};
-
-const MUSIC: SoundId = SoundId(1); // ids are chosen by you, like `PickId`
-
-Out::play("sfx/jump.ogg") // fire-and-forget
-
-Out::Audio(AudioCmd::Play {
-    path: "music.ogg".into(),
-    id: Some(MUSIC),
-    settings: PlaySettings { volume: 0.5, looped: true, fade_in: Some(Duration::from_secs(2)), ..Default::default() },
-})
-Out::Audio(AudioCmd::FadeOut { id: MUSIC, duration: Duration::from_secs(1) }) // also Stop, Pause, Resume, FadeTo, …
-
-ctx.audio.is_finished(MUSIC) // queries work from every hook
-```
-
-Starting a sound with an id that is still playing replaces it.
-
-Spatial sounds get an `Emitter`: they get quieter with distance and pan relative to the listener, which follows the camera by default:
-
-```rust
-use flow_ngin::audio::{Emitter, Listener};
-
-const FIRE: SoundId = SoundId(10);
-
-Out::Audio(AudioCmd::Play {
-    path: "campfire.ogg".into(),
-    id: Some(FIRE),
-    settings: PlaySettings { looped: true, spatial: Some(Emitter::at((4.0, 0.0, -2.0))), ..Default::default() },
-})
-Out::Audio(AudioCmd::SetPosition { id: FIRE, position: (5.0, 0.0, -2.0).into() }) // e.g. every frame for moving sources
-Out::Audio(AudioCmd::SetListener(Listener::Fixed { position, forward, up }))       // e.g. at a third-person player
-```
-
-Native and web use the same distance models (`Inverse` by default, `Linear`, `Exponential`) and equal-power panning.
-`PanningModel::Hrtf` is available on the web only.
-
-To load sounds up front (behind the loading screen), request them like any other asset with `Out::Load`/`Out::LoadBatch`.
-`on_load` receives an `AssetSource::Sound`, and later `Play` commands with that path start instantly.
-
-- **Web:** browsers keep audio muted until the first user gesture, so sounds start with the first click, key press or touch.
-  Safari only added ogg/vorbis support recently, so use mp3 or wav if older Safari versions matter.
-- **Linux:** building natively needs the ALSA headers and `pkg-config` (`apt install libasound2-dev pkg-config` or `dnf install alsa-lib-devel pkgconf`).
-- Without an audio device (e.g. CI) every command does nothing; check with `ctx.audio.is_available()`.
-- At most `audio::MAX_VOICES` (128) sounds play at once; further sounds are dropped with a warning.
+| Feature | What it adds |
+| --- | --- |
+| `ui` | Widgets, `Render::GUI`, the GUI and flat picking pipelines, and `Context::screen_size`. Enable this even when submitting flat GUI draws directly. Custom draws, clipping, 3D picking and the loading screen work independently. |
+| `validate-draws` | Skips and logs draws that exceed instance buffer capacity. Empty buffers and counts outside the GPU's range are always skipped. This feature leaves wgpu's own validation settings alone. |
+| `profiling` | The F3 overlay, timing probes and GPU work ownership. The overlay works without `ui`. |
+| `audio` | Audio decoding, playback and listener updates. |
+| `asset-bundles` | Loading models from in-memory bundles. |
+| `integration-tests` | Offscreen test frames and pixel readback. Add `ui` to run the widget tests. |
 
 ## Tests and Verification
 

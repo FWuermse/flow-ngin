@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "flow-ngin"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -841,6 +841,7 @@ dependencies = [
  "log",
  "reqwest",
  "rodio",
+ "scoped-tls",
  "tobj",
  "tokio",
  "wasm-bindgen",
