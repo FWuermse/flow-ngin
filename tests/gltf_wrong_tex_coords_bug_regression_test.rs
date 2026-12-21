@@ -13,7 +13,9 @@ fn should_have_correct_tex_coords() {
     };
     use wgpu::Color;
     golden_image_test!(async move |ctx: InitContext| {
-        let model = load_model_gltf(1, "bug_duplicate_cylinder.gltf", &ctx.device, &ctx.queue).await.unwrap();
+        let model = load_model_gltf(1, "bug_duplicate_cylinder.gltf", &ctx.device, &ctx.queue)
+            .await
+            .unwrap();
         TestRender::new(
             model,
             &|ctx: &mut Context| {

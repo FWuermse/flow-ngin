@@ -3,7 +3,7 @@ use wgpu::BindGroupLayout;
 use crate::data_structures::{
     instance::InstanceRaw,
     model::{ModelVertex, Vertex},
-    texture
+    texture,
 };
 
 pub fn mk_bind_group_layout(device: &wgpu::Device, amount: usize) -> wgpu::BindGroupLayout {
@@ -48,14 +48,14 @@ fn mk_render_pipeline_layout(
     device: &wgpu::Device,
     terrain_bind_group_layout: &BindGroupLayout,
     camera_bind_group_layout: &BindGroupLayout,
-    light_bind_group_layout: &BindGroupLayout,
+    sun_bind_group_layout: &BindGroupLayout,
 ) -> wgpu::PipelineLayout {
     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Render Pipeline Layout"),
         bind_group_layouts: &[
             Some(&terrain_bind_group_layout),
             Some(&camera_bind_group_layout),
-            Some(&light_bind_group_layout),
+            Some(&sun_bind_group_layout),
         ],
         ..Default::default()
     })
@@ -65,13 +65,15 @@ pub fn mk_terrain_pipeline(
     device: &wgpu::Device,
     config: &wgpu::SurfaceConfiguration,
     camera_bind_group_layout: &BindGroupLayout,
-    light_bind_group_layout: &BindGroupLayout,
+    sun_bind_group_layout: &BindGroupLayout,
     sample_count: u32,
-    amount: usize
+    amount: usize,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Normal Shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("terrain8t.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(include_str!("sun.wgsl"), include_str!("terrain8t.wgsl")).into(),
+        ),
     });
     let bind_group_layout = mk_bind_group_layout(device, amount);
 
@@ -79,7 +81,7 @@ pub fn mk_terrain_pipeline(
         device,
         &bind_group_layout,
         camera_bind_group_layout,
-        light_bind_group_layout,
+        sun_bind_group_layout,
     );
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -88,7 +90,10 @@ pub fn mk_terrain_pipeline(
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
-            buffers: &[Some(ModelVertex::desc()), Some(<InstanceRaw as Vertex>::desc())],
+            buffers: &[
+                Some(ModelVertex::desc()),
+                Some(<InstanceRaw as Vertex>::desc()),
+            ],
             compilation_options: Default::default(),
         },
         fragment: Some(wgpu::FragmentState {

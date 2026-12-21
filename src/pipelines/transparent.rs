@@ -1,4 +1,12 @@
-use crate::{data_structures::{instance::InstanceRaw, model::{ModelVertex, Vertex}, texture::Texture}, pipelines::basic::mk_render_pipeline, resources::texture::diffuse_normal_layout};
+use crate::{
+    data_structures::{
+        instance::InstanceRaw,
+        model::{ModelVertex, Vertex},
+        texture::Texture,
+    },
+    pipelines::basic::mk_render_pipeline,
+    resources::texture::diffuse_normal_layout,
+};
 
 /// Per-object transparency parameters sent to the transparent fragment shader.
 #[repr(C)]
@@ -65,25 +73,25 @@ pub fn mk_transparency_bind_group(
 pub fn mk_transparent_pipeline(
     device: &wgpu::Device,
     config: &wgpu::SurfaceConfiguration,
-    light_bind_group_layout: &wgpu::BindGroupLayout,
+    sun_bind_group_layout: &wgpu::BindGroupLayout,
     camera_bind_group_layout: &wgpu::BindGroupLayout,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
-    let render_pipeline_layout =
-        device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Render Pipeline Layout"),
-                bind_group_layouts: &[
-                    Some(&diffuse_normal_layout(&device)),
-                    Some(&camera_bind_group_layout),
-                    Some(&light_bind_group_layout),
-                    Some(&mk_transparency_bind_group_layout(&device)),
-                ],
-                ..Default::default()
-            });
+    let render_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Render Pipeline Layout"),
+        bind_group_layouts: &[
+            Some(&diffuse_normal_layout(&device)),
+            Some(&camera_bind_group_layout),
+            Some(&sun_bind_group_layout),
+            Some(&mk_transparency_bind_group_layout(&device)),
+        ],
+        ..Default::default()
+    });
     let shader = wgpu::ShaderModuleDescriptor {
         label: Some("Normal Shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("transparent.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(include_str!("sun.wgsl"), include_str!("transparent.wgsl")).into(),
+        ),
     };
     mk_render_pipeline(
         &device,

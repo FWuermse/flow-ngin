@@ -321,7 +321,7 @@ pub trait SceneNode: Send {
     fn draw<'a, 'pass>(
         &self,
         camera_bind_group_layout: &'a wgpu::BindGroup,
-        light_bind_group: &'a wgpu::BindGroup,
+        sun_bind_group: &'a wgpu::BindGroup,
         render_pass: &'pass mut wgpu::RenderPass<'a>,
     ) where
         'a: 'pass;
@@ -653,13 +653,13 @@ impl SceneNode for ContainerNode {
     fn draw<'a, 'pass>(
         &self,
         camera_bind_group: &'a wgpu::BindGroup,
-        light_bind_group: &'a wgpu::BindGroup,
+        sun_bind_group: &'a wgpu::BindGroup,
         render_pass: &'pass mut wgpu::RenderPass<'a>,
     ) where
         'a: 'pass,
     {
         for child in &self.children {
-            child.draw(camera_bind_group, light_bind_group, render_pass);
+            child.draw(camera_bind_group, sun_bind_group, render_pass);
         }
     }
 
@@ -1048,7 +1048,7 @@ impl SceneNode for ModelNode {
     fn draw<'a, 'b>(
         &self,
         camera_bind_group: &'a wgpu::BindGroup,
-        light_bind_group: &'a wgpu::BindGroup,
+        sun_bind_group: &'a wgpu::BindGroup,
         render_pass: &'b mut wgpu::RenderPass<'a>,
     ) where
         'a: 'b,
@@ -1067,12 +1067,12 @@ impl SceneNode for ModelNode {
                     &self.model,
                     0..amount,
                     &camera_bind_group,
-                    &light_bind_group,
+                    &sun_bind_group,
                 );
             }
         }
         for child in &self.children {
-            child.draw(camera_bind_group, light_bind_group, render_pass);
+            child.draw(camera_bind_group, sun_bind_group, render_pass);
         }
     }
 
@@ -1596,6 +1596,29 @@ mod tests {
             materials: vec![],
         };
         ModelNode::from_model(instances, 0u32, device, empty_model, Vec::new())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn draw_count_respects_buffer_guards_and_optional_validation() {
+        let device = test_device();
+        let node = test_model_node(&device, 1);
+        let count = |amount| {
+            checked_instance_count(&node.instance_buffer, amount, node.id, &node.model, "test")
+        };
+        assert_eq!(count(0), None);
+        assert_eq!(count(1), Some(1));
+        #[cfg(feature = "validate-draws")]
+        assert_eq!(count(2), None);
+        #[cfg(not(feature = "validate-draws"))]
+        assert_eq!(count(2), Some(2));
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(count(u32::MAX as usize + 1), None);
+        let empty = test_model_node(&device, 0);
+        assert_eq!(
+            checked_instance_count(&empty.instance_buffer, 1, empty.id, &empty.model, "test"),
+            None
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

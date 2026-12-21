@@ -248,7 +248,15 @@ impl<S: 'static, E: Send + 'static> Button<S, E> {
     }
 
     /// Scales the icon by `scale` and centers it in the given area.
-    fn layout_icon(icon: &mut Icon, x: u32, y: u32, w: u32, h: u32, scale: f32, queue: &wgpu::Queue) {
+    fn layout_icon(
+        icon: &mut Icon,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        scale: f32,
+        queue: &wgpu::Queue,
+    ) {
         let icon_w = (w as f32 * scale) as u32;
         let icon_h = (h as f32 * scale) as u32;
         icon.width_px = icon_w;

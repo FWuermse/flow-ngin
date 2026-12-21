@@ -1,8 +1,9 @@
 pub mod basic;
+#[cfg(feature = "ui")]
 pub mod gui;
-pub mod light;
-pub mod pick;
-pub mod transparent;
-pub mod terrain;
-pub mod pick_gui;
 pub mod mipmapper;
+pub mod pick;
+#[cfg(feature = "ui")]
+pub mod pick_gui;
+pub mod terrain;
+pub mod transparent;

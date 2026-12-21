@@ -1,24 +1,24 @@
 use std::sync::Arc;
 
 use cgmath::num_traits::ToPrimitive;
-use wgpu::{ExperimentalFeatures, util::DeviceExt};
+use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalPosition, window::Window};
 
 use crate::{
     camera::{self, CameraResources, CameraUniform, Projection},
     data_structures::{instance::Instance, texture},
+    frame::{FrameState, RunConfig, SceneTargets},
     pick::PickId,
     pipelines::{
-        basic::mk_basic_pipeline,
-        gui::{mk_gui_pipeline, mk_screen_size_bind_group, mk_screen_size_bind_group_layout},
-        light::{LightResources, LightUniform, LightUpdate, mk_light_pipeline},
-        pick::mk_pick_pipeline,
-        pick_gui::mk_gui_pick_pipeline,
-        terrain::mk_terrain_pipeline,
+        basic::mk_basic_pipeline, pick::mk_pick_pipeline, terrain::mk_terrain_pipeline,
         transparent::mk_transparent_pipeline,
     },
     render::Render,
+    sun::{Sun, SunResources},
 };
+
+#[cfg(feature = "ui")]
+use crate::pipelines::{gui, pick_gui};
 
 pub trait GPUResource<'a, 'pass> {
     fn write_to_buffer(&mut self, queue: &wgpu::Queue, device: &wgpu::Device);
@@ -77,21 +77,7 @@ impl<'a, 'pass> GPUResource<'a, 'pass> for Box<dyn GPUResource<'a, 'pass>> {
     }
 }
 
-/// Anti-aliasing mode for the rendering pipeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AntiAliasing {
-    None,
-    MSAA4x,
-}
-
-impl AntiAliasing {
-    pub fn sample_count(self) -> u32 {
-        match self {
-            AntiAliasing::None => 1,
-            AntiAliasing::MSAA4x => 4,
-        }
-    }
-}
+pub use crate::anti_aliasing::{AntiAliasing, TAAConfig};
 
 #[derive(Debug)]
 pub enum MouseButtonState {
@@ -118,18 +104,49 @@ impl MouseState {
 
 #[derive(Debug)]
 pub struct Pipelines {
-    pub light: wgpu::RenderPipeline,
     pub basic: wgpu::RenderPipeline,
     pub basic_cw: wgpu::RenderPipeline,
     pub basic_tiled: wgpu::RenderPipeline,
     pub basic_tiled_cw: wgpu::RenderPipeline,
     pub pick: wgpu::RenderPipeline,
+    #[cfg(feature = "ui")]
     pub gui: wgpu::RenderPipeline,
     pub transparent: wgpu::RenderPipeline,
     pub terrain: wgpu::RenderPipeline,
+    #[cfg(feature = "ui")]
     pub flat_pick: wgpu::RenderPipeline,
 }
 
+impl Pipelines {
+    fn new(
+        device: &wgpu::Device,
+        config: &wgpu::SurfaceConfiguration,
+        sun: &SunResources,
+        camera: &CameraResources,
+        #[cfg(feature = "ui")] screen: &ScreenSizeResources,
+        samples: u32,
+    ) -> Self {
+        let camera = &camera.bind_group_layout;
+        let sun = &sun.layout;
+        let basic =
+            |face, tiled| mk_basic_pipeline(device, config, face, tiled, sun, camera, samples);
+        Self {
+            basic: basic(wgpu::FrontFace::Ccw, false),
+            basic_cw: basic(wgpu::FrontFace::Cw, false),
+            basic_tiled: basic(wgpu::FrontFace::Ccw, true),
+            basic_tiled_cw: basic(wgpu::FrontFace::Cw, true),
+            pick: mk_pick_pipeline(device, camera),
+            #[cfg(feature = "ui")]
+            gui: gui::mk_gui_pipeline(device, config, &screen.bind_group_layout, samples),
+            transparent: mk_transparent_pipeline(device, config, sun, camera, samples),
+            terrain: mk_terrain_pipeline(device, config, camera, sun, samples, 8),
+            #[cfg(feature = "ui")]
+            flat_pick: pick_gui::mk_gui_pick_pipeline(device, &screen.bind_group_layout),
+        }
+    }
+}
+
+#[cfg(feature = "ui")]
 #[derive(Debug)]
 pub struct ScreenSizeResources {
     pub buffer: wgpu::Buffer,
@@ -137,10 +154,59 @@ pub struct ScreenSizeResources {
     pub bind_group_layout: wgpu::BindGroupLayout,
 }
 
+#[cfg(feature = "ui")]
+impl ScreenSizeResources {
+    fn new(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> Self {
+        let dimensions = [config.width as f32, config.height as f32, 0.0, 0.0];
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Screen Size Uniform Buffer"),
+            contents: bytemuck::cast_slice(&dimensions),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bind_group_layout = gui::mk_screen_size_bind_group_layout(device);
+        let bind_group = gui::mk_screen_size_bind_group(device, &buffer, &bind_group_layout);
+        Self {
+            buffer,
+            bind_group,
+            bind_group_layout,
+        }
+    }
+
+    fn resize(&self, queue: &wgpu::Queue, width: u32, height: u32) {
+        let dimensions = [width as f32, height as f32, 0.0, 0.0];
+        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&dimensions));
+    }
+}
+
+/// A depth attachment of `size` with `sample_count` samples.
+pub(crate) fn scene_depth_texture(
+    device: &wgpu::Device,
+    frame: &FrameState,
+    size: [u32; 2],
+    sample_count: u32,
+) -> texture::Texture {
+    let mut usage = texture::Texture::depth_usage(sample_count);
+    if sample_count > 1 && frame.ms_depth_readable {
+        usage |= wgpu::TextureUsages::TEXTURE_BINDING;
+    }
+    texture::Texture::create_depth_texture_with_usage(
+        device,
+        size,
+        "depth_texture",
+        sample_count,
+        usage,
+    )
+}
+
 #[derive(Debug)]
 pub struct Context {
+    #[cfg(feature = "profiling")]
+    pub(crate) profile: crate::profiler::Profile,
     pub window: Arc<Window>,
     pub(crate) depth_texture: texture::Texture,
+    /// The stages' bookkeeping and textures (`frame.rs`).
+    pub(crate) frame: FrameState,
+    pub(crate) downlevel: wgpu::DownlevelCapabilities,
     pub(crate) msaa_view: Option<wgpu::TextureView>,
     pub anti_aliasing: AntiAliasing,
     pub tick_duration_millis: u64,
@@ -152,18 +218,21 @@ pub struct Context {
     pub config: wgpu::SurfaceConfiguration,
     pub camera: CameraResources,
     pub projection: Projection,
-    pub light: LightResources,
-    /// Called once per successful frame update, before flows' `on_update` hooks.
-    /// Set during `on_init` or via `Out::Configure`. Use `LightUpdate::default()`
-    /// to restore the built-in orbit, or a no-op callback to keep the light static.
-    pub light_update: LightUpdate,
+    /// Scene lighting, independent of whether shadows are enabled.
+    pub sun: Sun,
+    pub(crate) sun_gpu: SunResources,
+    pub(crate) shadows: Option<crate::shadow::ShadowMap>,
     pub pipelines: Pipelines,
+    #[cfg(feature = "ui")]
     pub screen_size: ScreenSizeResources,
     #[cfg(feature = "audio")]
     pub audio: crate::audio::Audio,
 }
 impl Context {
-    pub(crate) async fn new(window: Arc<Window>) -> Result<Self, anyhow::Error> {
+    pub(crate) async fn new(
+        window: Arc<Window>,
+        run_config: &RunConfig,
+    ) -> Result<Self, anyhow::Error> {
         let size = window.inner_size();
 
         let instance_descriptor = wgpu::InstanceDescriptor {
@@ -199,21 +268,10 @@ impl Context {
             .await?;
         let backend = adapter.get_info().backend;
         log::info!("Graphics backend: {backend:?}");
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: None,
-                required_features: wgpu::Features::empty(),
-                required_limits: if backend == wgpu::Backend::Gl {
-                    wgpu::Limits::downlevel_webgl2_defaults()
-                } else {
-                    wgpu::Limits::default()
-                }
-                .using_resolution(adapter.limits()),
-                memory_hints: Default::default(),
-                trace: wgpu::Trace::Off,
-                experimental_features: ExperimentalFeatures::disabled(),
-            })
-            .await?;
+        let descriptor =
+            run_config.device_descriptor(backend, adapter.features(), adapter.limits())?;
+        let downlevel = adapter.get_downlevel_capabilities();
+        let (device, queue) = adapter.request_device(&descriptor).await?;
 
         let surface_caps = surface.get_capabilities(&adapter);
         // Shaders output linear colors and rely on an sRGB render target for gamma encoding.
@@ -297,13 +355,12 @@ impl Context {
 
         let anti_aliasing = AntiAliasing::None;
         let sample_count = anti_aliasing.sample_count();
-
-        let depth_texture = texture::Texture::create_depth_texture(
-            &device,
-            [config.width, config.height],
-            "depth_texture",
-            sample_count,
-        );
+        let frame = FrameState {
+            ms_depth_readable: backend != wgpu::Backend::Gl,
+            ..FrameState::default()
+        };
+        let depth_texture =
+            scene_depth_texture(&device, &frame, [config.width, config.height], sample_count);
 
         let msaa_view = if sample_count > 1 {
             Some(texture::Texture::create_msaa_texture(
@@ -315,14 +372,7 @@ impl Context {
             None
         };
 
-        let light_uniform = LightUniform {
-            position: [8.0, 80.0, 50.0],
-            ambient_strength: 0.1,
-            color: [1.0, 1.0, 1.0],
-            _padding2: 0,
-        };
-
-        let light = LightResources::new(light_uniform, None, &device);
+        let sun_gpu = SunResources::new(&device);
 
         let clear_colour = wgpu::Color {
             r: 0.1,
@@ -331,101 +381,17 @@ impl Context {
             a: 1.0,
         };
 
-        // Screen size uniform is shared by GUI and GUI pick pipelines
-        let screen_size_data = [config.width as f32, config.height as f32, 0.0f32, 0.0f32];
-        let screen_size_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Screen Size Uniform Buffer"),
-            contents: bytemuck::cast_slice(&screen_size_data),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let screen_size_bind_group_layout = mk_screen_size_bind_group_layout(&device);
-        let screen_size_bind_group =
-            mk_screen_size_bind_group(&device, &screen_size_buffer, &screen_size_bind_group_layout);
-        let screen_size = ScreenSizeResources {
-            buffer: screen_size_buffer,
-            bind_group: screen_size_bind_group,
-            bind_group_layout: screen_size_bind_group_layout,
-        };
-
-        // Generate pipelines once so they can be reused without being initialized every frame
-        let light_pipeline = mk_light_pipeline(
+        #[cfg(feature = "ui")]
+        let screen_size = ScreenSizeResources::new(&device, &config);
+        let pipelines = Pipelines::new(
             &device,
             &config,
-            &light.bind_group_layout,
-            &camera.bind_group_layout,
+            &sun_gpu,
+            &camera,
+            #[cfg(feature = "ui")]
+            &screen_size,
             sample_count,
         );
-        let basic_pipeline = mk_basic_pipeline(
-            &device,
-            &config,
-            wgpu::FrontFace::Ccw,
-            false,
-            &light.bind_group_layout,
-            &camera.bind_group_layout,
-            sample_count,
-        );
-        let basic_cw_pipeline = mk_basic_pipeline(
-            &device,
-            &config,
-            wgpu::FrontFace::Cw,
-            false,
-            &light.bind_group_layout,
-            &camera.bind_group_layout,
-            sample_count,
-        );
-        let basic_tiled_pipeline = mk_basic_pipeline(
-            &device,
-            &config,
-            wgpu::FrontFace::Ccw,
-            true,
-            &light.bind_group_layout,
-            &camera.bind_group_layout,
-            sample_count,
-        );
-        let basic_tiled_cw_pipeline = mk_basic_pipeline(
-            &device,
-            &config,
-            wgpu::FrontFace::Cw,
-            true,
-            &light.bind_group_layout,
-            &camera.bind_group_layout,
-            sample_count,
-        );
-        let pick_pipeline = mk_pick_pipeline(&device, &camera.bind_group_layout);
-        let gui_pipeline = mk_gui_pipeline(
-            &device,
-            &config,
-            &screen_size.bind_group_layout,
-            sample_count,
-        );
-        let gui_pick_pipeline = mk_gui_pick_pipeline(&device, &screen_size.bind_group_layout);
-        let transparent_pipeline = mk_transparent_pipeline(
-            &device,
-            &config,
-            &light.bind_group_layout,
-            &camera.bind_group_layout,
-            sample_count,
-        );
-        let terrain_pipeline = mk_terrain_pipeline(
-            &device,
-            &config,
-            &camera.bind_group_layout,
-            &light.bind_group_layout,
-            sample_count,
-            8
-        );
-        let pipelines = Pipelines {
-            basic: basic_pipeline,
-            basic_cw: basic_cw_pipeline,
-            basic_tiled: basic_tiled_pipeline,
-            basic_tiled_cw: basic_tiled_cw_pipeline,
-            gui: gui_pipeline,
-            flat_pick: gui_pick_pipeline,
-            light: light_pipeline,
-            pick: pick_pipeline,
-            transparent: transparent_pipeline,
-            terrain: terrain_pipeline,
-        };
         let mouse = MouseState {
             coords: (0.0, 0.0).into(),
             prev_coords: (0.0, 0.0).into(),
@@ -435,6 +401,8 @@ impl Context {
         let tick_duration_millis = 500;
 
         Ok(Self {
+            #[cfg(feature = "profiling")]
+            profile: Default::default(),
             anti_aliasing,
             #[cfg(feature = "audio")]
             audio: crate::audio::Audio::new(),
@@ -443,13 +411,17 @@ impl Context {
             config,
             depth_texture,
             device,
-            light,
-            light_update: LightUpdate::default(),
+            downlevel,
+            frame,
+            sun_gpu,
+            sun: Default::default(),
+            shadows: None,
             mouse,
             msaa_view,
             pipelines,
             projection,
             queue,
+            #[cfg(feature = "ui")]
             screen_size,
             surface,
             tick_duration_millis,
@@ -457,96 +429,98 @@ impl Context {
         })
     }
 
-    /// Switch anti-aliasing mode at runtime, rebuilding all affected GPU state.
-    pub fn configure_anti_aliasing(&mut self, aa: AntiAliasing) {
-        self.anti_aliasing = aa;
-        let sample_count = aa.sample_count();
+    /// The device's features: the required and the available optional ones (`RunConfig`).
+    pub fn features(&self) -> wgpu::Features {
+        self.device.features()
+    }
 
-        self.depth_texture = texture::Texture::create_depth_texture(
+    /// The device's limits.
+    pub fn limits(&self) -> wgpu::Limits {
+        self.device.limits()
+    }
+
+    /// What the device can do beyond WebGL2 (compute, indirect draws, …).
+    pub fn downlevel_flags(&self) -> wgpu::DownlevelFlags {
+        self.downlevel.flags
+    }
+
+    /// Whether the device runs compute shaders (not on WebGL2).
+    pub fn supports_compute(&self) -> bool {
+        self.downlevel
+            .flags
+            .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+    }
+
+    /// Keeps the scene's colour as textures (`FrameTargets::color`, and with `previous_color`
+    /// the last frame's): the scene is drawn into engine-owned textures and copied to the screen.
+    pub fn enable_scene_targets(&mut self, targets: SceneTargets) {
+        self.frame.scene_targets = Some(targets);
+    }
+
+    /// The format of the scene's colour attachment, for pipelines that draw onto it.
+    pub fn scene_format(&self) -> wgpu::TextureFormat {
+        self.config.format.add_srgb_suffix()
+    }
+
+    pub fn resize_surface(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.projection.resize(width, height);
+        self.surface.configure(&self.device, &self.config);
+        self.refresh_attachments();
+        #[cfg(feature = "ui")]
+        self.screen_size.resize(&self.queue, width, height);
+    }
+
+    fn refresh_attachments(&mut self) {
+        self.frame.lighting_view = None;
+        let samples = self.anti_aliasing.sample_count();
+        self.depth_texture = scene_depth_texture(
             &self.device,
+            &self.frame,
             [self.config.width, self.config.height],
-            "depth_texture",
-            sample_count,
+            samples,
         );
+        self.msaa_view = (samples > 1)
+            .then(|| texture::Texture::create_msaa_texture(&self.device, &self.config, samples));
+    }
 
-        self.msaa_view = if sample_count > 1 {
-            Some(texture::Texture::create_msaa_texture(
+    /// Only a change in sample count requires new scene pipelines.
+    pub fn configure_anti_aliasing(&mut self, mut aa: AntiAliasing) {
+        if let AntiAliasing::TAA(config) = &mut aa {
+            config.detail = config.detail.clamp(0.0, 1.0);
+        }
+        let previous = self.anti_aliasing;
+        if previous == aa {
+            return;
+        }
+        self.anti_aliasing = aa;
+        match aa {
+            AntiAliasing::TAA(config) => {
+                if previous
+                    .taa()
+                    .is_none_or(|old| old.coverage != config.coverage)
+                {
+                    self.reset_temporal_history();
+                }
+            }
+            _ => self.frame.temporal = None,
+        }
+        if previous.sample_count() != aa.sample_count() {
+            self.refresh_attachments();
+            self.pipelines = Pipelines::new(
                 &self.device,
                 &self.config,
-                sample_count,
-            ))
-        } else {
-            None
-        };
-
-        self.pipelines = Pipelines {
-            light: mk_light_pipeline(
-                &self.device,
-                &self.config,
-                &self.light.bind_group_layout,
-                &self.camera.bind_group_layout,
-                sample_count,
-            ),
-            basic: mk_basic_pipeline(
-                &self.device,
-                &self.config,
-                wgpu::FrontFace::Ccw,
-                false,
-                &self.light.bind_group_layout,
-                &self.camera.bind_group_layout,
-                sample_count,
-            ),
-            basic_cw: mk_basic_pipeline(
-                &self.device,
-                &self.config,
-                wgpu::FrontFace::Cw,
-                false,
-                &self.light.bind_group_layout,
-                &self.camera.bind_group_layout,
-                sample_count,
-            ),
-            basic_tiled: mk_basic_pipeline(
-                &self.device,
-                &self.config,
-                wgpu::FrontFace::Ccw,
-                true,
-                &self.light.bind_group_layout,
-                &self.camera.bind_group_layout,
-                sample_count,
-            ),
-            basic_tiled_cw: mk_basic_pipeline(
-                &self.device,
-                &self.config,
-                wgpu::FrontFace::Cw,
-                true,
-                &self.light.bind_group_layout,
-                &self.camera.bind_group_layout,
-                sample_count,
-            ),
-            pick: mk_pick_pipeline(&self.device, &self.camera.bind_group_layout),
-            gui: mk_gui_pipeline(
-                &self.device,
-                &self.config,
-                &self.screen_size.bind_group_layout,
-                sample_count,
-            ),
-            transparent: mk_transparent_pipeline(
-                &self.device,
-                &self.config,
-                &self.light.bind_group_layout,
-                &self.camera.bind_group_layout,
-                sample_count,
-            ),
-            terrain: mk_terrain_pipeline(
-                &self.device,
-                &self.config,
-                &self.camera.bind_group_layout,
-                &self.light.bind_group_layout,
-                sample_count,
-                8
-            ),
-            flat_pick: mk_gui_pick_pipeline(&self.device, &self.screen_size.bind_group_layout),
-        };
+                &self.sun_gpu,
+                &self.camera,
+                #[cfg(feature = "ui")]
+                &self.screen_size,
+                aa.sample_count(),
+            );
+        }
     }
 
     pub fn ray_to_floor(&self) -> Option<cgmath::Point2<f32>> {

@@ -246,13 +246,20 @@ mod tests {
         close(distance_gain(&e, 50.0), 0.0);
         let half = Emitter { rolloff: 0.5, ..e };
         close(distance_gain(&half, 50.0), 0.5);
-        let same = Emitter { max_distance: 2.0, rolloff: 0.25, ..e };
+        let same = Emitter {
+            max_distance: 2.0,
+            rolloff: 0.25,
+            ..e
+        };
         close(distance_gain(&same, 5.0), 0.75);
     }
 
     #[test]
     fn exponential_distance_matches_web_audio() {
-        let e = Emitter { rolloff: 2.0, ..model(DistanceModel::Exponential) };
+        let e = Emitter {
+            rolloff: 2.0,
+            ..model(DistanceModel::Exponential)
+        };
         close(distance_gain(&e, 1.0), 1.0);
         close(distance_gain(&e, 4.0), 0.25);
         close(distance_gain(&e, 8.0), 1.0 / 16.0);
@@ -260,7 +267,12 @@ mod tests {
 
     #[test]
     fn invalid_parameters_are_clamped() {
-        let e = Emitter { ref_distance: -1.0, max_distance: -5.0, rolloff: -3.0, ..Emitter::default() };
+        let e = Emitter {
+            ref_distance: -1.0,
+            max_distance: -5.0,
+            rolloff: -3.0,
+            ..Emitter::default()
+        };
         let n = e.normalized();
         assert!(n.ref_distance > 0.0 && n.max_distance >= n.ref_distance && n.rolloff == 0.0);
         assert!(distance_gain(&e, 100.0).is_finite());
@@ -286,7 +298,10 @@ mod tests {
             up: Vector3::unit_y(),
         };
         close(azimuth(&listener, Point3::new(1.0, 0.0, 3.0)), 90.0);
-        let degenerate = ListenerPose { forward: Vector3::unit_y(), ..listener };
+        let degenerate = ListenerPose {
+            forward: Vector3::unit_y(),
+            ..listener
+        };
         close(azimuth(&degenerate, Point3::new(5.0, 0.0, 0.0)), 0.0);
     }
 

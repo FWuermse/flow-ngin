@@ -2,8 +2,7 @@ use std::cell::RefCell;
 
 use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
-    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
-    cosmic_text::Align,
+    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, cosmic_text::Align,
 };
 
 use crate::{
@@ -134,8 +133,13 @@ impl TextLabel {
                 Shaping::Advanced,
                 self.text_align(),
             );
-            res.text_buffer.shape_until_scroll(&mut res.font_system, false);
+            res.text_buffer
+                .shape_until_scroll(&mut res.font_system, false);
         }
+    }
+
+    pub fn set_color(&mut self, color: [u8; 3]) {
+        self.color = color;
     }
 
     fn text_align(&self) -> Option<Align> {
@@ -148,15 +152,17 @@ impl TextLabel {
 
     /// Resolve position against parent bounds using [`Placement`].
     fn resolve_placement(&mut self, parent_x: u32, parent_y: u32, parent_w: u32, parent_h: u32) {
-        let (x, y, w, h) = self.placement.resolve(parent_x, parent_y, parent_w, parent_h);
+        let (x, y, w, h) = self
+            .placement
+            .resolve(parent_x, parent_y, parent_w, parent_h);
         self.resolved_x = x as f32;
         self.resolved_y = y as f32;
         self.resolved_w = w as f32;
         self.resolved_h = h as f32;
         if let Some(res) = self.resources.borrow_mut().as_mut() {
+            res.text_buffer.set_size(Some(w as f32), Some(h as f32));
             res.text_buffer
-                .set_size(Some(w as f32), Some(h as f32));
-            res.text_buffer.shape_until_scroll(&mut res.font_system, false);
+                .shape_until_scroll(&mut res.font_system, false);
         }
     }
 
@@ -179,7 +185,12 @@ impl TextLabel {
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&ctx.device);
         let viewport = Viewport::new(&ctx.device, &cache);
-        let mut atlas = TextAtlas::new(&ctx.device, &ctx.queue, &cache, ctx.config.format.add_srgb_suffix());
+        let mut atlas = TextAtlas::new(
+            &ctx.device,
+            &ctx.queue,
+            &cache,
+            ctx.config.format.add_srgb_suffix(),
+        );
         let text_renderer = TextRenderer::new(
             &mut atlas,
             &ctx.device,
@@ -197,12 +208,11 @@ impl TextLabel {
             }),
         );
 
-        let mut text_buffer =
-            Buffer::new(&mut font_system, Metrics::new(self.font_size, self.line_height));
-        text_buffer.set_size(
-            Some(self.resolved_w),
-            Some(self.resolved_h),
+        let mut text_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(self.font_size, self.line_height),
         );
+        text_buffer.set_size(Some(self.resolved_w), Some(self.resolved_h));
         text_buffer.set_text(
             &self.text,
             &Attrs::new().family(Family::SansSerif),
@@ -246,10 +256,7 @@ impl TextLabel {
                 },
             );
 
-            let text_height: f32 = text_buffer
-                .layout_runs()
-                .map(|run| run.line_height)
-                .sum();
+            let text_height: f32 = text_buffer.layout_runs().map(|run| run.line_height).sum();
             let top = match self.placement.valign {
                 VAlign::Top => self.resolved_y,
                 VAlign::Center => self.resolved_y + (self.resolved_h - text_height) / 2.0,
@@ -281,7 +288,9 @@ impl TextLabel {
                 )
                 .unwrap();
 
-            text_renderer.render(&*atlas, viewport, render_pass).unwrap();
+            text_renderer
+                .render(&*atlas, viewport, render_pass)
+                .unwrap();
 
             atlas.trim();
         }))
@@ -313,14 +322,19 @@ impl TextLabel {
 
     /// Wrap this label in a [`FlowConstructor`] for use with [`flow_ngin::flow::run`].
     pub fn into_constructor<S: 'static, E: Send + 'static>(self) -> FlowConstructor<S, E> {
-        Box::new(|_ctx| {
-            Box::pin(async move { Box::new(self) as Box<dyn GraphicsFlow<S, E>> })
-        })
+        Box::new(|_ctx| Box::pin(async move { Box::new(self) as Box<dyn GraphicsFlow<S, E>> }))
     }
 }
 
 impl Layout for TextLabel {
-    fn resolve(&mut self, parent_x: u32, parent_y: u32, parent_w: u32, parent_h: u32, _queue: &wgpu::Queue) {
+    fn resolve(
+        &mut self,
+        parent_x: u32,
+        parent_y: u32,
+        parent_w: u32,
+        parent_h: u32,
+        _queue: &wgpu::Queue,
+    ) {
         self.resolve_placement(parent_x, parent_y, parent_w, parent_h);
     }
 }

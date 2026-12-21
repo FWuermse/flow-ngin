@@ -71,7 +71,7 @@ impl<S: 'static, E: Send + 'static> VStack<S, E> {
     }
 
     /// Append a child with the given row height.
-    pub fn with_child<T:UIElement<S, E> + 'static>(mut self, row_height: u32, child: T) -> Self {
+    pub fn with_child<T: UIElement<S, E> + 'static>(mut self, row_height: u32, child: T) -> Self {
         self.children.push((row_height, Box::new(child)));
         self
     }
@@ -87,11 +87,11 @@ impl<S: 'static, E: Send + 'static> VStack<S, E> {
             current_y += *row_h;
         }
     }
-    
+
     pub fn len_children(&self) -> usize {
         self.children.len()
     }
-    
+
     pub fn pop(&mut self) -> Option<(u32, Box<dyn UIElement<S, E>>)> {
         self.children.pop()
     }
@@ -106,7 +106,9 @@ impl<S: 'static, E: Send + 'static> Layout for VStack<S, E> {
         parent_h: u32,
         queue: &wgpu::Queue,
     ) {
-        let (x, y, w, h) = self.placement.resolve(parent_x, parent_y, parent_w, parent_h);
+        let (x, y, w, h) = self
+            .placement
+            .resolve(parent_x, parent_y, parent_w, parent_h);
         self.x = x;
         self.y = y;
         self.width = w;
@@ -117,7 +119,9 @@ impl<S: 'static, E: Send + 'static> Layout for VStack<S, E> {
 
 impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for VStack<S, E> {
     fn on_init(&mut self, ctx: &mut Context, state: &mut S) -> Out<S, E> {
-        let (x, y, w, h) = self.placement.resolve(0, 0, ctx.config.width, ctx.config.height);
+        let (x, y, w, h) = self
+            .placement
+            .resolve(0, 0, ctx.config.width, ctx.config.height);
         self.x = x;
         self.y = y;
         self.width = w;
@@ -132,7 +136,11 @@ impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for VStack<S, E> {
     }
 
     fn on_update(&mut self, ctx: &Context, state: &mut S, dt: Duration) -> Out<S, E> {
-        merge_outs(self.children.iter_mut().map(|(_, c)| c.on_update(ctx, state, dt)))
+        merge_outs(
+            self.children
+                .iter_mut()
+                .map(|(_, c)| c.on_update(ctx, state, dt)),
+        )
     }
 
     fn on_window_events(&mut self, ctx: &Context, state: &mut S, event: &WindowEvent) -> Out<S, E> {
@@ -140,7 +148,11 @@ impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for VStack<S, E> {
             Layout::resolve(self, 0, 0, ctx.config.width, ctx.config.height, &ctx.queue);
             return Out::Empty;
         }
-        merge_outs(self.children.iter_mut().map(|(_, c)| c.on_window_events(ctx, state, event)))
+        merge_outs(
+            self.children
+                .iter_mut()
+                .map(|(_, c)| c.on_window_events(ctx, state, event)),
+        )
     }
 
     fn on_render<'pass>(&self) -> Render<'_, 'pass> {

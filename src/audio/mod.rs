@@ -68,8 +68,8 @@ use web as backend;
 mod spatial;
 
 pub use backend::{Decoder, Sound};
-pub use spatial::{DistanceModel, Emitter, Listener, PanningModel};
 use spatial::ListenerPose;
+pub use spatial::{DistanceModel, Emitter, Listener, PanningModel};
 
 /// Maximum number of sounds playing (or waiting for their file) at once.
 /// Further sounds are dropped with a warning until one ends.
@@ -132,14 +132,20 @@ pub enum AudioCmd {
         duration: Duration,
     },
     /// Ramps down to silence over `duration`, then stops.
-    FadeOut { id: SoundId, duration: Duration },
+    FadeOut {
+        id: SoundId,
+        duration: Duration,
+    },
     Stop(SoundId),
     Pause(SoundId),
     Resume(SoundId),
     StopAll,
     SetMasterVolume(f32),
     /// Moves a spatial sound
-    SetPosition { id: SoundId, position: Point3<f32> },
+    SetPosition {
+        id: SoundId,
+        position: Point3<f32>,
+    },
     /// Where spatial sounds are heard from (camera pos by default).
     SetListener(Listener),
 }
@@ -204,12 +210,16 @@ impl Audio {
     /// `false` on the web until the first user gesture resumed the audio
     /// context. Sounds played before that start once it is unlocked.
     pub fn is_unlocked(&self) -> bool {
-        self.voices.as_ref().is_some_and(|voices| voices.output.is_unlocked())
+        self.voices
+            .as_ref()
+            .is_some_and(|voices| voices.output.is_unlocked())
     }
 
     /// `true` unless a sound with this id is playing, paused or loading.
     pub fn is_finished(&self, id: SoundId) -> bool {
-        self.voices.as_ref().is_none_or(|voices| voices.is_finished(id))
+        self.voices
+            .as_ref()
+            .is_none_or(|voices| voices.is_finished(id))
     }
 
     pub fn master_volume(&self) -> f32 {
@@ -237,15 +247,22 @@ impl Audio {
                 match self.cache.get_mut(&path) {
                     Some(CacheEntry::Ready(sound)) => voices.start(sound, id, settings, &pose),
                     Some(CacheEntry::Failed) => {}
-                    Some(CacheEntry::Loading(waiting)) => waiting.extend(voices.reserve(id, settings)),
+                    Some(CacheEntry::Loading(waiting)) => {
+                        waiting.extend(voices.reserve(id, settings))
+                    }
                     None => {
                         let waiting = voices.reserve(id, settings).into_iter().collect();
-                        self.cache.insert(path.clone(), CacheEntry::Loading(waiting));
+                        self.cache
+                            .insert(path.clone(), CacheEntry::Loading(waiting));
                         return Some(path);
                     }
                 }
             }
-            AudioCmd::PlaySound { sound, id, settings } => {
+            AudioCmd::PlaySound {
+                sound,
+                id,
+                settings,
+            } => {
                 if let Some(id) = id {
                     voices.stop(id);
                 }
@@ -253,11 +270,16 @@ impl Audio {
             }
             AudioCmd::Preload(path) => {
                 if !self.cache.contains_key(&path) {
-                    self.cache.insert(path.clone(), CacheEntry::Loading(Vec::new()));
+                    self.cache
+                        .insert(path.clone(), CacheEntry::Loading(Vec::new()));
                     return Some(path);
                 }
             }
-            AudioCmd::FadeTo { id, volume, duration } => voices.command(id, |output, state| match state {
+            AudioCmd::FadeTo {
+                id,
+                volume,
+                duration,
+            } => voices.command(id, |output, state| match state {
                 SlotState::Pending { settings, .. } => settings.volume = volume,
                 SlotState::Playing(voice) => output.fade_to(voice, volume, duration),
                 SlotState::Free => {}
@@ -283,8 +305,8 @@ impl Audio {
                 self.master_volume = volume;
                 voices.output.set_master_volume(volume);
             }
-            AudioCmd::SetPosition { id, position } if spatial::is_finite(position) => {
-                voices.command(id, |output, state| match state {
+            AudioCmd::SetPosition { id, position } if spatial::is_finite(position) => voices
+                .command(id, |output, state| match state {
                     SlotState::Pending { settings, .. } => {
                         if let Some(emitter) = &mut settings.spatial {
                             emitter.position = position;
@@ -292,13 +314,21 @@ impl Audio {
                     }
                     SlotState::Playing(voice) => output.set_position(voice, position, &pose),
                     SlotState::Free => {}
-                })
-            }
+                }),
             AudioCmd::SetPosition { .. } => {}
             AudioCmd::SetListener(listener) => {
                 self.listener = listener;
-                if let Listener::Fixed { position, forward, up } = listener {
-                    self.pose = ListenerPose { position, forward, up };
+                if let Listener::Fixed {
+                    position,
+                    forward,
+                    up,
+                } = listener
+                {
+                    self.pose = ListenerPose {
+                        position,
+                        forward,
+                        up,
+                    };
                     voices.set_listener(&self.pose);
                 }
             }
@@ -308,8 +338,17 @@ impl Audio {
 
     /// Moves the listener with the camera, unless a fixed listener is set.
     /// Called by the engine every frame.
-    pub(crate) fn follow_camera(&mut self, position: Point3<f32>, forward: Vector3<f32>, up: Vector3<f32>) {
-        let pose = ListenerPose { position, forward, up };
+    pub(crate) fn follow_camera(
+        &mut self,
+        position: Point3<f32>,
+        forward: Vector3<f32>,
+        up: Vector3<f32>,
+    ) {
+        let pose = ListenerPose {
+            position,
+            forward,
+            up,
+        };
         if self.listener != Listener::Camera || pose == self.pose {
             return;
         }
@@ -366,7 +405,10 @@ struct Slot {
 enum SlotState {
     Free,
     /// Waiting for its file to load; commands are recorded in the settings.
-    Pending { settings: PlaySettings, paused: bool },
+    Pending {
+        settings: PlaySettings,
+        paused: bool,
+    },
     Playing(backend::Voice),
 }
 
@@ -434,7 +476,13 @@ impl Voices {
         }
     }
 
-    fn start(&mut self, sound: &Sound, id: Option<SoundId>, settings: PlaySettings, pose: &ListenerPose) {
+    fn start(
+        &mut self,
+        sound: &Sound,
+        id: Option<SoundId>,
+        settings: PlaySettings,
+        pose: &ListenerPose,
+    ) {
         let Some(index) = self.allocate() else { return };
         if let Some(voice) = self.output.play(index, sound, settings, pose) {
             let slot = &mut self.slots[index];
@@ -447,15 +495,23 @@ impl Voices {
         let index = self.allocate()?;
         let slot = &mut self.slots[index];
         slot.id = id;
-        slot.state = SlotState::Pending { settings, paused: false };
-        Some(SlotRef { index, generation: slot.generation })
+        slot.state = SlotState::Pending {
+            settings,
+            paused: false,
+        };
+        Some(SlotRef {
+            index,
+            generation: slot.generation,
+        })
     }
 
     /// Starts the reserved slots once their file is loaded, or frees them when it failed.
     fn start_waiting(&mut self, waiting: Vec<SlotRef>, sound: Option<&Sound>, pose: &ListenerPose) {
         for SlotRef { index, generation } in waiting {
             let slot = &mut self.slots[index];
-            let SlotState::Pending { settings, paused } = slot.state else { continue };
+            let SlotState::Pending { settings, paused } = slot.state else {
+                continue;
+            };
             if slot.generation != generation {
                 continue;
             }
@@ -498,7 +554,11 @@ impl Voices {
             return Some(index);
         }
         if self.slots.len() < MAX_VOICES {
-            self.slots.push(Slot { generation: 0, id: None, state: SlotState::Free });
+            self.slots.push(Slot {
+                generation: 0,
+                id: None,
+                state: SlotState::Free,
+            });
             return Some(self.slots.len() - 1);
         }
         log::warn!("All {MAX_VOICES} voices are in use, sound dropped");
@@ -520,12 +580,23 @@ mod tests {
     }
 
     fn play(path: &str, id: SoundId) -> AudioCmd {
-        AudioCmd::Play { path: path.into(), id: Some(id), settings: PlaySettings::default() }
+        AudioCmd::Play {
+            path: path.into(),
+            id: Some(id),
+            settings: PlaySettings::default(),
+        }
     }
 
     fn play_sound(id: SoundId, looped: bool) -> AudioCmd {
-        let settings = PlaySettings { looped, ..Default::default() };
-        AudioCmd::PlaySound { sound: sound(vec![1.0], 1, 10), id: Some(id), settings }
+        let settings = PlaySettings {
+            looped,
+            ..Default::default()
+        };
+        AudioCmd::PlaySound {
+            sound: sound(vec![1.0], 1, 10),
+            id: Some(id),
+            settings,
+        }
     }
 
     #[test]
@@ -536,7 +607,10 @@ mod tests {
         assert_eq!(audio.apply(AudioCmd::Preload("missing.ogg".into())), None);
         audio.apply(play_sound(A, true));
         assert!(audio.is_finished(A));
-        audio.apply(AudioCmd::FadeOut { id: A, duration: Duration::from_secs(1) });
+        audio.apply(AudioCmd::FadeOut {
+            id: A,
+            duration: Duration::from_secs(1),
+        });
         audio.apply(AudioCmd::StopAll);
     }
 
@@ -544,8 +618,15 @@ mod tests {
     fn cached_sounds_play_immediately() {
         let (mut audio, mut mix) = audio();
         audio.insert_cached("beep.wav", &sound(vec![1.0, 1.0], 1, 10));
-        let settings = PlaySettings { volume: 0.5, ..Default::default() };
-        let load = audio.apply(AudioCmd::Play { path: "beep.wav".into(), id: Some(A), settings });
+        let settings = PlaySettings {
+            volume: 0.5,
+            ..Default::default()
+        };
+        let load = audio.apply(AudioCmd::Play {
+            path: "beep.wav".into(),
+            id: Some(A),
+            settings,
+        });
         assert_eq!(load, None);
         assert!(!audio.is_finished(A));
         assert_eq!(mix.next(), Some(0.5));
@@ -557,10 +638,16 @@ mod tests {
     #[test]
     fn uncached_paths_are_loaded_once() {
         let (mut audio, _mix) = audio();
-        assert_eq!(audio.apply(AudioCmd::play("a.wav")).as_deref(), Some("a.wav"));
+        assert_eq!(
+            audio.apply(AudioCmd::play("a.wav")).as_deref(),
+            Some("a.wav")
+        );
         assert_eq!(audio.apply(AudioCmd::play("a.wav")), None);
         assert_eq!(audio.apply(AudioCmd::Preload("a.wav".into())), None);
-        assert_eq!(audio.apply(AudioCmd::Preload("b.wav".into())).as_deref(), Some("b.wav"));
+        assert_eq!(
+            audio.apply(AudioCmd::Preload("b.wav".into())).as_deref(),
+            Some("b.wav")
+        );
     }
 
     #[test]
@@ -568,7 +655,11 @@ mod tests {
         let (mut audio, mut mix) = audio();
         audio.apply(play("late.wav", A));
         audio.apply(play("late.wav", B));
-        audio.apply(AudioCmd::FadeTo { id: A, volume: 0.25, duration: Duration::ZERO });
+        audio.apply(AudioCmd::FadeTo {
+            id: A,
+            volume: 0.25,
+            duration: Duration::ZERO,
+        });
         audio.apply(AudioCmd::Stop(B));
         assert!(!audio.is_finished(A));
         assert!(audio.is_finished(B));
@@ -584,13 +675,20 @@ mod tests {
         audio.apply(play("missing.wav", A));
         audio.finish_load("missing.wav", None);
         assert!(audio.is_finished(A));
-        assert_eq!(audio.apply(play("missing.wav", A)), None, "failures are not retried");
+        assert_eq!(
+            audio.apply(play("missing.wav", A)),
+            None,
+            "failures are not retried"
+        );
         assert!(audio.is_finished(A));
 
         audio.insert_cached("ok.wav", &sound(vec![1.0], 1, 10));
         audio.finish_load("ok.wav", None);
         audio.apply(play("ok.wav", B));
-        assert!(!audio.is_finished(B), "a failed duplicate load keeps the cached sound");
+        assert!(
+            !audio.is_finished(B),
+            "a failed duplicate load keeps the cached sound"
+        );
     }
 
     #[test]
@@ -598,8 +696,16 @@ mod tests {
         let (mut audio, mut mix) = audio();
         audio.apply(play_sound(A, true));
         assert_eq!(mix.next(), Some(1.0));
-        let settings = PlaySettings { volume: 0.5, looped: true, ..Default::default() };
-        audio.apply(AudioCmd::PlaySound { sound: sound(vec![1.0], 1, 10), id: Some(A), settings });
+        let settings = PlaySettings {
+            volume: 0.5,
+            looped: true,
+            ..Default::default()
+        };
+        audio.apply(AudioCmd::PlaySound {
+            sound: sound(vec![1.0], 1, 10),
+            id: Some(A),
+            settings,
+        });
         assert_eq!(mix.next(), Some(0.5), "only the new sound plays");
         audio.apply(AudioCmd::Stop(A));
         mix.next();
@@ -616,7 +722,11 @@ mod tests {
         assert!(audio.is_finished(A));
         assert!(audio.is_finished(B));
         audio.finish_load("late.wav", Some(sound(vec![1.0], 1, 10)));
-        assert_ne!(mix.next(), Some(1.0), "the stopped loading sound must not start");
+        assert_ne!(
+            mix.next(),
+            Some(1.0),
+            "the stopped loading sound must not start"
+        );
     }
 
     #[test]
@@ -630,7 +740,10 @@ mod tests {
         assert_eq!(audio.voices.as_ref().unwrap().slots.len(), 1);
         assert!(!audio.is_finished(B));
         audio.apply(AudioCmd::Stop(A));
-        assert!(!audio.is_finished(B), "stopping a finished id leaves the new sound alone");
+        assert!(
+            !audio.is_finished(B),
+            "stopping a finished id leaves the new sound alone"
+        );
     }
 
     #[test]
@@ -662,7 +775,11 @@ mod tests {
     }
 
     fn spatial(x: f32) -> PlaySettings {
-        PlaySettings { looped: true, spatial: Some(Emitter::at((x, 0.0, 0.0))), ..Default::default() }
+        PlaySettings {
+            looped: true,
+            spatial: Some(Emitter::at((x, 0.0, 0.0))),
+            ..Default::default()
+        }
     }
 
     fn frame(mix: &mut rodio::mixer::MixerSource) -> (f32, f32) {
@@ -670,7 +787,10 @@ mod tests {
     }
 
     fn close((l, r): (f32, f32), (el, er): (f32, f32)) {
-        assert!((l - el).abs() < 1e-4 && (r - er).abs() < 1e-4, "({l}, {r}) != ({el}, {er})");
+        assert!(
+            (l - el).abs() < 1e-4 && (r - er).abs() < 1e-4,
+            "({l}, {r}) != ({el}, {er})"
+        );
     }
 
     fn facing(forward: Vector3<f32>) -> AudioCmd {
@@ -685,7 +805,11 @@ mod tests {
     fn spatial_sounds_pan_relative_to_the_listener() {
         let (mut audio, mut mix) = stereo_audio();
         // The default listener looks down -Z: +X is on the right.
-        audio.apply(AudioCmd::PlaySound { sound: sound(vec![1.0], 1, 10), id: Some(A), settings: spatial(1.0) });
+        audio.apply(AudioCmd::PlaySound {
+            sound: sound(vec![1.0], 1, 10),
+            id: Some(A),
+            settings: spatial(1.0),
+        });
         close(frame(&mut mix), (0.0, 1.0));
         audio.apply(facing(Vector3::unit_z()));
         close(frame(&mut mix), (1.0, 0.0));
@@ -695,20 +819,39 @@ mod tests {
     #[test]
     fn follow_camera_is_ignored_while_the_listener_is_fixed() {
         let (mut audio, mut mix) = stereo_audio();
-        audio.apply(AudioCmd::PlaySound { sound: sound(vec![1.0], 1, 10), id: Some(A), settings: spatial(1.0) });
+        audio.apply(AudioCmd::PlaySound {
+            sound: sound(vec![1.0], 1, 10),
+            id: Some(A),
+            settings: spatial(1.0),
+        });
         audio.apply(facing(Vector3::unit_z()));
-        audio.follow_camera(Point3::new(0.0, 0.0, 0.0), -Vector3::unit_z(), Vector3::unit_y());
+        audio.follow_camera(
+            Point3::new(0.0, 0.0, 0.0),
+            -Vector3::unit_z(),
+            Vector3::unit_y(),
+        );
         close(frame(&mut mix), (1.0, 0.0));
         audio.apply(AudioCmd::SetListener(Listener::Camera));
-        audio.follow_camera(Point3::new(0.0, 0.0, 0.0), -Vector3::unit_z(), Vector3::unit_y());
+        audio.follow_camera(
+            Point3::new(0.0, 0.0, 0.0),
+            -Vector3::unit_z(),
+            Vector3::unit_y(),
+        );
         close(frame(&mut mix), (0.0, 1.0));
     }
 
     #[test]
     fn positions_set_while_loading_apply_when_the_sound_starts() {
         let (mut audio, mut mix) = stereo_audio();
-        audio.apply(AudioCmd::Play { path: "late.wav".into(), id: Some(A), settings: spatial(1.0) });
-        audio.apply(AudioCmd::SetPosition { id: A, position: Point3::new(-1.0, 0.0, 0.0) });
+        audio.apply(AudioCmd::Play {
+            path: "late.wav".into(),
+            id: Some(A),
+            settings: spatial(1.0),
+        });
+        audio.apply(AudioCmd::SetPosition {
+            id: A,
+            position: Point3::new(-1.0, 0.0, 0.0),
+        });
         audio.finish_load("late.wav", Some(sound(vec![1.0], 1, 10)));
         close(frame(&mut mix), (1.0, 0.0));
     }
@@ -716,13 +859,33 @@ mod tests {
     #[test]
     fn set_position_ignores_unpositioned_unknown_and_invalid_targets() {
         let (mut audio, mut mix) = stereo_audio();
-        let flat = PlaySettings { looped: true, ..Default::default() };
-        audio.apply(AudioCmd::PlaySound { sound: sound(vec![1.0], 1, 10), id: Some(A), settings: flat });
-        audio.apply(AudioCmd::PlaySound { sound: sound(vec![1.0], 1, 10), id: Some(B), settings: spatial(1.0) });
+        let flat = PlaySettings {
+            looped: true,
+            ..Default::default()
+        };
+        audio.apply(AudioCmd::PlaySound {
+            sound: sound(vec![1.0], 1, 10),
+            id: Some(A),
+            settings: flat,
+        });
+        audio.apply(AudioCmd::PlaySound {
+            sound: sound(vec![1.0], 1, 10),
+            id: Some(B),
+            settings: spatial(1.0),
+        });
         let before = frame(&mut mix);
-        audio.apply(AudioCmd::SetPosition { id: A, position: Point3::new(-5.0, 0.0, 0.0) });
-        audio.apply(AudioCmd::SetPosition { id: SoundId(99), position: Point3::new(-5.0, 0.0, 0.0) });
-        audio.apply(AudioCmd::SetPosition { id: B, position: Point3::new(f32::NAN, 0.0, 0.0) });
+        audio.apply(AudioCmd::SetPosition {
+            id: A,
+            position: Point3::new(-5.0, 0.0, 0.0),
+        });
+        audio.apply(AudioCmd::SetPosition {
+            id: SoundId(99),
+            position: Point3::new(-5.0, 0.0, 0.0),
+        });
+        audio.apply(AudioCmd::SetPosition {
+            id: B,
+            position: Point3::new(f32::NAN, 0.0, 0.0),
+        });
         assert_eq!(frame(&mut mix), before);
     }
 }

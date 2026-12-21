@@ -1,8 +1,8 @@
-#[cfg(feature = "integration-tests")]
+#![cfg(all(feature = "integration-tests", feature = "ui"))]
+
 mod common;
 
 #[test]
-#[cfg(feature = "integration-tests")]
 fn scroll_container_should_clip_and_hide_scrolled_rows() {
     use crate::common::test_utils::TestUIRender;
     use flow_ngin::{

@@ -1,5 +1,5 @@
 //! Model loading from caller-owned files, including browser file selections.
-use super::{default_material, mesh, texture::diffuse_normal_layout};
+use super::{default_material, mesh, model_files::bytes, obj, texture::diffuse_normal_layout};
 use crate::{
     data_structures::{
         model::{Material, Model},
@@ -8,83 +8,11 @@ use crate::{
     },
     pick::PickId,
 };
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use base64::Engine;
-use std::{
-    collections::HashMap,
-    io::{BufReader, Cursor},
-};
+use anyhow::{Result, anyhow, ensure};
+use std::collections::HashMap;
 
-pub type AssetFiles = HashMap<String, Vec<u8>>;
+pub use super::ModelFiles as AssetFiles;
 
-fn decode_uri(uri: &str) -> Result<Vec<u8>> {
-    if let Some(data) = uri.strip_prefix("data:") {
-        let (meta, value) = data
-            .split_once(',')
-            .ok_or_else(|| anyhow!("Invalid data URI"))?;
-        if meta.ends_with(";base64") {
-            return Ok(base64::engine::general_purpose::STANDARD.decode(value)?);
-        }
-        return percent_decode(value);
-    }
-    bail!("Not an embedded URI")
-}
-fn percent_decode(s: &str) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut bytes = s.bytes();
-    while let Some(b) = bytes.next() {
-        if b == b'%' {
-            let a = bytes.next().ok_or_else(|| anyhow!("Invalid escaped URI"))?;
-            let b = bytes.next().ok_or_else(|| anyhow!("Invalid escaped URI"))?;
-            out.push(u8::from_str_radix(std::str::from_utf8(&[a, b])?, 16)?);
-        } else {
-            out.push(b);
-        }
-    }
-    Ok(out)
-}
-fn resolve(base: &str, uri: &str) -> Result<String> {
-    let uri = String::from_utf8(percent_decode(uri)?)?.replace('\\', "/");
-    ensure!(
-        !uri.starts_with('/') && !uri.contains(':'),
-        "Only selected local resources are supported: {uri}"
-    );
-    let parent = base.rsplit_once('/').map_or("", |(p, _)| p);
-    let joined = format!("{parent}/{uri}");
-    let mut parts = Vec::new();
-    for part in joined.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                ensure!(
-                    parts.pop().is_some(),
-                    "Resource escapes selected folder: {uri}"
-                );
-            }
-            p => parts.push(p),
-        }
-    }
-    Ok(parts.join("/"))
-}
-fn bytes(files: &AssetFiles, base: &str, uri: &str) -> Result<Vec<u8>> {
-    if uri.starts_with("data:") {
-        return decode_uri(uri);
-    }
-    let path = resolve(base, uri)?;
-    if let Some(data) = files.get(&path) {
-        return Ok(data.clone());
-    }
-    // Multi-file browser selection has filenames but no directories. Only accept
-    // an unambiguous basename; folder import retains the full relative paths.
-    let name = path.rsplit('/').next().unwrap_or(&path);
-    let mut matches = files
-        .iter()
-        .filter(|(p, _)| p.rsplit('/').next() == Some(name));
-    match (matches.next(), matches.next()) {
-        (Some((_, data)), None) => Ok(data.clone()),
-        _ => bail!("Missing or ambiguous resource '{path}'; select its containing folder"),
-    }
-}
 /// Load an OBJ and its selected MTL/texture dependencies without filesystem access.
 pub fn load_model_obj_from_files(
     entry: &str,
@@ -113,39 +41,21 @@ fn load_obj_files(
     queue: &wgpu::Queue,
     textured: bool,
 ) -> Result<Model> {
-    let data = files
-        .get(entry)
-        .with_context(|| format!("Missing OBJ {entry}"))?;
-    let material_base = std::cell::RefCell::new(HashMap::new());
-    let (models, materials) = tobj::load_obj_buf(
-        &mut BufReader::new(Cursor::new(data)),
-        &tobj::LoadOptions {
-            triangulate: true,
-            single_index: true,
-            ..Default::default()
-        },
-        |path| {
-            if !textured {
-                return Ok(Default::default());
-            }
-            let name = path.to_string_lossy();
-            let resolved = resolve(entry, &name).map_err(|_| tobj::LoadError::OpenFileFailed)?;
-            let data = bytes(files, entry, &name).map_err(|_| tobj::LoadError::OpenFileFailed)?;
-            let result = tobj::load_mtl_buf(&mut BufReader::new(Cursor::new(data)))?;
-            for mat in &result.0 {
-                material_base
-                    .borrow_mut()
-                    .insert(mat.name.clone(), resolved.clone());
-            }
-            Ok(result)
-        },
-    )?;
-    let material_base = material_base.into_inner();
+    let obj::Obj {
+        models,
+        materials,
+        material_base,
+    } = obj::from_files(entry, files, textured)?;
     let layout = diffuse_normal_layout(device);
     let mut gpu_materials = Vec::new();
-    for mat in materials? {
+    for mat in materials {
         let base = material_base.get(&mat.name).map_or(entry, String::as_str);
-        let diffuse = match mat.diffuse_texture.as_deref().map(super::mtl_texture_path).filter(|s| !s.is_empty()) {
+        let diffuse = match mat
+            .diffuse_texture
+            .as_deref()
+            .map(obj::mtl_texture_path)
+            .filter(|s| !s.is_empty())
+        {
             Some(uri) => {
                 Texture::from_bytes(device, queue, &bytes(files, base, uri)?, uri, None, false)?
             }
@@ -154,7 +64,12 @@ fn load_obj_files(
                 Texture::from_linear_color([r, g, b, 1.0], device, queue)
             }
         };
-        let normal = match mat.normal_texture.as_deref().map(super::mtl_texture_path).filter(|s| !s.is_empty()) {
+        let normal = match mat
+            .normal_texture
+            .as_deref()
+            .map(obj::mtl_texture_path)
+            .filter(|s| !s.is_empty())
+        {
             Some(uri) => {
                 Texture::from_bytes(device, queue, &bytes(files, base, uri)?, uri, None, true)?
             }
@@ -168,7 +83,7 @@ fn load_obj_files(
         .into_iter()
         .collect::<std::result::Result<Vec<_>, _>>()?;
     for (mesh, source) in meshes.iter_mut().zip(&models) {
-        mesh.material = super::obj_material_index(source.mesh.material_id, fallback);
+        mesh.material = obj::obj_material_index(source.mesh.material_id, fallback);
         ensure!(
             mesh.material < gpu_materials.len(),
             "Invalid OBJ material index"
@@ -212,48 +127,7 @@ fn load_gltf_files(
     queue: &wgpu::Queue,
     textured: bool,
 ) -> Result<Box<dyn SceneNode>> {
-    let gltf = gltf::Gltf::from_slice(
-        files
-            .get(entry)
-            .with_context(|| format!("Missing glTF {entry}"))?,
-    )?;
-    let mut buffers = Vec::new();
-    for buffer in gltf.buffers() {
-        let data = match buffer.source() {
-            gltf::buffer::Source::Bin => gltf
-                .blob
-                .clone()
-                .ok_or_else(|| anyhow!("Missing GLB buffer"))?,
-            gltf::buffer::Source::Uri(uri) => bytes(files, entry, uri)?,
-        };
-        ensure!(data.len() >= buffer.length(), "Truncated glTF buffer");
-        buffers.push(data);
-    }
-    for view in gltf.views() {
-        ensure!(
-            view.offset()
-                .checked_add(view.length())
-                .is_some_and(|end| end <= buffers[view.buffer().index()].len()),
-            "Invalid glTF buffer view"
-        );
-    }
-    for accessor in gltf.accessors() {
-        if let Some(view) = accessor.view() {
-            let stride = view.stride().unwrap_or(accessor.size());
-            let end = accessor
-                .count()
-                .saturating_sub(1)
-                .checked_mul(stride)
-                .and_then(|n| n.checked_add(accessor.offset()))
-                .and_then(|n| n.checked_add(accessor.size()));
-            ensure!(
-                accessor.count() > 0
-                    && stride >= accessor.size()
-                    && end.is_some_and(|n| n <= view.length()),
-                "glTF accessor exceeds its buffer view"
-            );
-        }
-    }
+    let (gltf, buffers) = super::gltf::from_files(entry, files)?;
     for mesh in gltf.meshes() {
         for p in mesh.primitives() {
             ensure!(
@@ -281,14 +155,7 @@ fn load_gltf_files(
         }
     }
     let image = |source: gltf::Image, normal| -> Result<Texture> {
-        let (data, format) = match source.source() {
-            gltf::image::Source::Uri { uri, mime_type } => (bytes(files, entry, uri)?, mime_type),
-            gltf::image::Source::View { view, mime_type } => (
-                buffers[view.buffer().index()][view.offset()..view.offset() + view.length()]
-                    .to_vec(),
-                Some(mime_type),
-            ),
-        };
+        let (data, format) = super::gltf::image_bytes(source, entry, files, &buffers)?;
         Texture::from_bytes(
             device,
             queue,
@@ -344,31 +211,4 @@ fn load_gltf_files(
         "glTF scene contains no meshes"
     );
     Ok(Box::new(root))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn selected_resources_are_relative_and_unambiguous() {
-        let files = HashMap::from([
-            ("models/textures/a.bin".into(), vec![1]),
-            ("other/a.bin".into(), vec![2]),
-        ]);
-        assert_eq!(
-            bytes(&files, "models/sub/model.gltf", "../textures/a.bin").unwrap(),
-            vec![1]
-        );
-        assert!(bytes(&files, "missing/model.gltf", "a.bin").is_err());
-        assert!(bytes(&files, "model.gltf", "../a.bin").is_err());
-        assert_eq!(
-            bytes(
-                &files,
-                "model.gltf",
-                "data:application/octet-stream;base64,AQID"
-            )
-            .unwrap(),
-            vec![1, 2, 3]
-        );
-    }
 }

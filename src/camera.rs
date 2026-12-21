@@ -69,7 +69,7 @@ impl Ray {
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CameraUniform {
     view_position: [f32; 4],
-    view_proj: [[f32; 4]; 4],
+    pub(crate) view_proj: [[f32; 4]; 4],
 }
 
 impl CameraUniform {
@@ -211,6 +211,11 @@ impl Projection {
 
     pub fn calc_matrix(&self) -> Matrix4<f32> {
         OPENGL_TO_WGPU_MATRIX * perspective(self.fovy, self.aspect, self.znear, self.zfar)
+    }
+
+    /// The vertical field of view.
+    pub fn fovy(&self) -> Rad<f32> {
+        self.fovy
     }
 }
 

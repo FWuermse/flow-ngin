@@ -15,11 +15,11 @@ path = "src/main.rs"
 flow-ngin = { path = "../../", features = ["ui"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 cgmath = "0.18.0"
-wgpu = "30.0.1"
+wgpu = "30.0.2"
 winit = "0.30.13"
-rand = "0.10.3"
+rand = "0.10.5"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2.129"
+wasm-bindgen = "0.2.130"
 console_error_panic_hook = "0.1.7"
-getrandom = { version = "0.4.3", features = ["wasm_js"] }
+getrandom = { version = "0.4.4", features = ["wasm_js"] }

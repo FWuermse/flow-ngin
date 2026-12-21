@@ -106,7 +106,14 @@ impl<S: 'static, E: 'static> Card<S, E> {
 }
 
 impl<S: 'static, E: Send + 'static> Layout for Card<S, E> {
-    fn resolve(&mut self, parent_x: u32, parent_y: u32, parent_w: u32, parent_h: u32, queue: &wgpu::Queue) {
+    fn resolve(
+        &mut self,
+        parent_x: u32,
+        parent_y: u32,
+        parent_w: u32,
+        parent_h: u32,
+        queue: &wgpu::Queue,
+    ) {
         if let Some(container) = &mut self.container {
             Layout::resolve(container, parent_x, parent_y, parent_w, parent_h, queue);
         }
@@ -121,9 +128,8 @@ impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for Card<S, E> {
             let icon_h = icon.placement.height.unwrap_or(0);
             vstack = vstack.with_child(
                 icon_h,
-                Container::<S, E>::new().with_child(
-                    icon.halign(HAlign::Center).valign(VAlign::Center),
-                ),
+                Container::<S, E>::new()
+                    .with_child(icon.halign(HAlign::Center).valign(VAlign::Center)),
             );
         }
 

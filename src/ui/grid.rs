@@ -47,7 +47,7 @@ impl<S: 'static, E: Send + 'static> Grid<S, E> {
     pub fn new(cols: usize, rows: usize) -> Self {
         let cols = cols.clamp(1, 12);
         let rows = rows.clamp(1, 12);
-        let mut cells = Vec::with_capacity(cols * rows );
+        let mut cells = Vec::with_capacity(cols * rows);
         for _ in 0..(cols * rows) {
             cells.push(Container::new());
         }
@@ -66,9 +66,22 @@ impl<S: 'static, E: Send + 'static> Grid<S, E> {
     /// Place a child element into the cell at `(col, row)`.
     ///
     /// Panics if `col >= cols` or `row >= rows`.
-    pub fn with_child(mut self, col: usize, row: usize, child: impl UIElement<S, E> + 'static) -> Self {
-        assert!(col < self.cols, "col {col} out of range (max {})", self.cols - 1);
-        assert!(row < self.rows, "row {row} out of range (max {})", self.rows - 1);
+    pub fn with_child(
+        mut self,
+        col: usize,
+        row: usize,
+        child: impl UIElement<S, E> + 'static,
+    ) -> Self {
+        assert!(
+            col < self.cols,
+            "col {col} out of range (max {})",
+            self.cols - 1
+        );
+        assert!(
+            row < self.rows,
+            "row {row} out of range (max {})",
+            self.rows - 1
+        );
         let idx = (row * self.cols + col) as usize;
         let cell = self.cells.remove(idx).with_child(child);
         self.cells.insert(idx, cell);
@@ -139,7 +152,9 @@ impl<S: 'static, E: Send + 'static> Grid<S, E> {
 
 impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for Grid<S, E> {
     fn on_init(&mut self, ctx: &mut Context, state: &mut S) -> Out<S, E> {
-        let (x, y, w, h) = self.placement.resolve(0, 0, ctx.config.width, ctx.config.height);
+        let (x, y, w, h) = self
+            .placement
+            .resolve(0, 0, ctx.config.width, ctx.config.height);
         self.x = x;
         self.y = y;
         self.width = w;
@@ -162,7 +177,11 @@ impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for Grid<S, E> {
             Layout::resolve(self, 0, 0, ctx.config.width, ctx.config.height, &ctx.queue);
             return Out::Empty;
         }
-        merge_outs(self.cells.iter_mut().map(|c| c.on_window_events(ctx, state, event)))
+        merge_outs(
+            self.cells
+                .iter_mut()
+                .map(|c| c.on_window_events(ctx, state, event)),
+        )
     }
 
     fn on_render<'pass>(&self) -> Render<'_, 'pass> {
@@ -183,7 +202,9 @@ impl<S: 'static, E: Send + 'static> Layout for Grid<S, E> {
         parent_h: u32,
         queue: &wgpu::Queue,
     ) {
-        let (x, y, w, h) = self.placement.resolve(parent_x, parent_y, parent_w, parent_h);
+        let (x, y, w, h) = self
+            .placement
+            .resolve(parent_x, parent_y, parent_w, parent_h);
         self.x = x;
         self.y = y;
         self.width = w;

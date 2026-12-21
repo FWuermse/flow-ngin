@@ -12,6 +12,9 @@
 //! - [`Flat<'a>`] contains data for flat (2D / GUI) rendering (vertex + index buffers)
 //!
 
+mod gui;
+pub(crate) use gui::GuiBatch;
+
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "validate-draws")]
 use std::sync::{Mutex, OnceLock};
@@ -32,78 +35,58 @@ pub(crate) fn instance_capacity(buffer: &wgpu::Buffer) -> usize {
     buffer.size() as usize / std::mem::size_of::<InstanceRaw>()
 }
 
-/// Returns the instance count to draw, or `None` when the draw must be skipped.
-///
-/// With the `validate-draws` feature, a draw of more instances than `buffer` holds is skipped and
-/// logged with the object and the likely cause. Without it, wgpu reports that at submit time as a
-/// panic that names neither. Either way, empty buffers are skipped.
+/// Empty draws and counts that cannot fit a GPU draw command are always skipped.
+/// Only validate-draws compares the count with the instance buffer capacity.
 #[inline]
 pub(crate) fn checked_instance_count(
     buffer: &wgpu::Buffer,
     amount: usize,
     id: PickId,
-    model: &Model,
-    pass: &str,
+    _model: &Model,
+    pass: &'static str,
 ) -> Option<u32> {
-    #[cfg(feature = "validate-draws")]
-    return validated_instance_count(buffer, amount, id, model, pass);
-    #[cfg(not(feature = "validate-draws"))]
-    {
-        let _ = model;
-        if buffer.size() == 0 {
-            log::debug!(
-                "you attemted to draw an empty buffer, remember to call `write_to_buffer()` on your models."
-            );
-            return None;
-        }
-        u32_instance_count(amount, id, pass)
-    }
-}
-
-/// Validates an instanced draw before it is recorded. Each distinct mismatch is logged once to
-/// avoid flooding the log every frame.
-#[cfg(feature = "validate-draws")]
-fn validated_instance_count(
-    buffer: &wgpu::Buffer,
-    amount: usize,
-    id: PickId,
-    model: &Model,
-    pass: &str,
-) -> Option<u32> {
-    let capacity = instance_capacity(buffer);
-    if amount > capacity {
-        static REPORTED: OnceLock<Mutex<HashSet<(String, PickId, usize, usize)>>> = OnceLock::new();
-        let key = (pass.to_owned(), id, amount, capacity);
-        let first = REPORTED
-            .get_or_init(Default::default)
-            .lock()
-            .map(|mut seen| seen.insert(key))
-            .unwrap_or(true);
-        if first {
-            let meshes: Vec<&str> = model.meshes.iter().map(|m| m.name.as_str()).collect();
-            log::error!(
-                "Skipping {pass} draw of object {id:?} (meshes {meshes:?}): it reports {amount} \
-                 instances but its instance buffer only holds {capacity}. Its instance list was \
-                 changed (e.g. add_instance(s), duplicate_instance, instances_mut, set_instances) \
-                 without calling write_to_buffer(s) afterwards and before this frame was rendered."
-            );
-        }
+    if amount == 0 {
         return None;
     }
-    u32_instance_count(amount, id, pass)
+    #[cfg(feature = "validate-draws")]
+    {
+        let capacity = instance_capacity(buffer);
+        if amount > capacity {
+            report_mismatch(pass, id, amount, capacity, _model);
+            return None;
+        }
+    }
+    #[cfg(not(feature = "validate-draws"))]
+    if buffer.size() == 0 {
+        log::debug!("Skipping empty instance buffer for {pass} draw of object {id:?}.");
+        return None;
+    }
+    let Ok(count) = u32::try_from(amount) else {
+        log::error!("Skipping {pass} draw of object {id:?}: {amount} instances exceeds u32::MAX.");
+        return None;
+    };
+    Some(count)
 }
 
-#[inline]
-fn u32_instance_count(amount: usize, id: PickId, pass: &str) -> Option<u32> {
-    match u32::try_from(amount) {
-        Ok(amount) => Some(amount),
-        Err(_) => {
-            log::error!(
-                "Skipping {pass} draw of object {id:?}: {amount} instances exceeds the maximum of {}.",
-                u32::MAX
-            );
-            None
-        }
+/// Log each mismatch once. All pass names are static, so repeated bad draws
+/// don't allocate a new string for the lookup.
+#[cfg(feature = "validate-draws")]
+#[cold]
+fn report_mismatch(pass: &'static str, id: PickId, amount: usize, capacity: usize, model: &Model) {
+    type Mismatch = (&'static str, PickId, usize, usize);
+    static REPORTED: OnceLock<Mutex<HashSet<Mismatch>>> = OnceLock::new();
+    let first = REPORTED
+        .get_or_init(Default::default)
+        .lock()
+        .map(|mut seen| seen.insert((pass, id, amount, capacity)))
+        .unwrap_or(true);
+    if first {
+        let meshes: Vec<&str> = model.meshes.iter().map(|m| m.name.as_str()).collect();
+        log::error!(
+            "Skipping {pass} draw of object {id:?} (meshes {meshes:?}): it reports {amount} \
+             instances but its instance buffer only holds {capacity}. Call write_to_buffer(s) \
+             after changing the instance list and before drawing."
+        );
     }
 }
 
@@ -125,7 +108,7 @@ pub struct Instanced<'a> {
 impl Instanced<'_> {
     /// See [`checked_instance_count`].
     #[inline]
-    pub(crate) fn checked_amount(&self, pass: &str) -> Option<u32> {
+    pub(crate) fn checked_amount(&self, pass: &'static str) -> Option<u32> {
         checked_instance_count(self.instance, self.amount, self.id, self.model, pass)
     }
 }
@@ -171,8 +154,8 @@ pub struct Geometry<'a> {
 /// - `Defaults(Vec<Instanced>)` renders a batch of opaque instanced objects
 /// - `Transparent(Instanced)` renders a single transparent instanced object
 /// - `Transparents(Vec<Instanced>)` renders a batch of transparent objects
-/// - `GUI(Flat)` renders 2D elements (flat geometry)
-/// - `Terrain(Flat)` renders terrain mesh
+/// - `GUI(Flat)` renders 2D elements with the UI feature
+/// - `Terrain(Geometry)` renders terrain mesh
 /// - `Composed(Vec<Render>)` recursively renders composition of multiple renders
 /// - `Custom(...)` invokes a user-defined closure for custom rendering, after all built-in
 ///   pipelines (opaque, terrain, transparent and GUI)
@@ -193,11 +176,15 @@ where
     Defaults(Vec<Instanced<'a>>),
     Transparent(Instanced<'a>, TransparencyUniform),
     Transparents(Vec<Instanced<'a>>, TransparencyUniform),
+    #[cfg(feature = "ui")]
     GUI(Flat<'a>),
     Terrain(Geometry<'a>),
     Composed(Vec<Render<'a, 'pass>>),
     Custom(CustomDraw<'a, 'pass>),
     CustomOpaque(CustomDraw<'a, 'pass>),
+    /// Like CustomOpaque with a second output at location 1 when lighting history is enabled.
+    /// See [crate::frame::LIGHTING_FORMAT].
+    CustomLit(CustomDraw<'a, 'pass>),
     Clipped(ClipRect, Box<Render<'a, 'pass>>),
 }
 
@@ -227,13 +214,6 @@ impl ClipRect {
             height: bottom - y,
         })
     }
-}
-
-pub(crate) fn draw_flat(render_pass: &mut RenderPass<'_>, flat: &Flat<'_>) {
-    render_pass.set_bind_group(0, flat.group, &[]);
-    render_pass.set_vertex_buffer(0, flat.vertex.slice(..));
-    render_pass.set_index_buffer(flat.index.slice(..), wgpu::IndexFormat::Uint16);
-    render_pass.draw_indexed(0..flat.amount as u32, 0, 0..1);
 }
 
 pub(crate) fn map_id_list(
@@ -273,25 +253,24 @@ impl<'a, 'pass> Render<'a, 'pass> {
                 map_id_list(&ids, flow_id, map);
             }
             Render::Transparent(instanced, _) => map_id_list(&[instanced.id], flow_id, map),
+            #[cfg(feature = "ui")]
             Render::GUI(flat) => map_id_list(&[flat.id], flow_id, map),
             Render::Terrain(flat) => map_id_list(&[flat.id], flow_id, map),
             Render::Composed(renders) => renders
                 .into_iter()
                 .for_each(|render| render.map_ids(flow_id, map)),
             Render::Clipped(_, render) => render.map_ids(flow_id, map),
-            Render::None | Render::Custom(_) | Render::CustomOpaque(_) => (),
+            Render::None | Render::Custom(_) | Render::CustomOpaque(_) | Render::CustomLit(_) => (),
         }
     }
 
-    pub(crate) fn set_pipelines(
+    pub(crate) fn collect_batches(
         self,
-        ctx: &Context,
-        render_pass: &mut RenderPass<'pass>,
         basics: &mut Vec<Instanced<'a>>,
         trans: &mut Vec<(Instanced<'a>, TransparencyUniform)>,
-        guis: &mut Vec<Flat<'a>>,
+        guis: &mut GuiBatch<'a>,
         terrain: &mut Vec<Geometry<'a>>,
-        opaque_customs: &mut Vec<CustomDraw<'a, 'pass>>,
+        opaque_customs: &mut Vec<(bool, CustomDraw<'a, 'pass>)>,
         customs: &mut Vec<CustomDraw<'a, 'pass>>,
     ) {
         match self {
@@ -303,34 +282,22 @@ impl<'a, 'pass> Render<'a, 'pass> {
             Render::Transparents(vec, transparency) => {
                 trans.extend(vec.into_iter().map(|i| (i, transparency)))
             }
-            Render::GUI(flat) => guis.push(flat),
+            #[cfg(feature = "ui")]
+            Render::GUI(flat) => guis.0.push(flat),
             Render::Terrain(flat) => terrain.push(flat),
-            Render::Composed(renders) => renders
-                .into_iter()
-                .map(|render| {
-                    render.set_pipelines(
-                        ctx,
-                        render_pass,
-                        basics,
-                        trans,
-                        guis,
-                        terrain,
-                        opaque_customs,
-                        customs,
-                    )
-                })
-                .collect(),
+            Render::Composed(renders) => renders.into_iter().for_each(|render| {
+                render.collect_batches(basics, trans, guis, terrain, opaque_customs, customs)
+            }),
             Render::Custom(f) => customs.push(f),
-            Render::CustomOpaque(f) => opaque_customs.push(f),
+            Render::CustomOpaque(f) => opaque_customs.push((false, f)),
+            Render::CustomLit(f) => opaque_customs.push((true, f)),
             Render::Clipped(rect, render) => {
                 // Drawn as one custom step, so the clipped GUI quads and texts keep their order
                 // relative to each other and the scissor only applies to them. Opaque custom
                 // draws are not clipped, like the other 3D renders.
-                let mut clipped_guis = Vec::new();
+                let mut clipped_guis = GuiBatch::default();
                 let mut clipped_customs = Vec::new();
-                render.set_pipelines(
-                    ctx,
-                    render_pass,
+                render.collect_batches(
                     basics,
                     trans,
                     &mut clipped_guis,
@@ -345,11 +312,7 @@ impl<'a, 'pass> Render<'a, 'pass> {
                             return;
                         };
                         pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
-                        pass.set_pipeline(&ctx.pipelines.gui);
-                        pass.set_bind_group(1, &ctx.screen_size.bind_group, &[]);
-                        for flat in &clipped_guis {
-                            draw_flat(pass, flat);
-                        }
+                        clipped_guis.draw(ctx, pass, None);
                         for custom in clipped_customs {
                             custom(ctx, pass);
                         }
@@ -361,12 +324,10 @@ impl<'a, 'pass> Render<'a, 'pass> {
         }
     }
 
-    pub(crate) fn set_pick_pipelines(
+    pub(crate) fn collect_pick_batches(
         self,
-        ctx: &Context,
-        render_pass: &mut RenderPass<'pass>,
         basics: &mut Vec<Instanced<'a>>,
-        flats: &mut Vec<Flat<'a>>,
+        flats: &mut GuiBatch<'a>,
         geoms: &mut Vec<Geometry<'a>>,
     ) {
         match self {
@@ -376,17 +337,15 @@ impl<'a, 'pass> Render<'a, 'pass> {
             Render::Defaults(mut vec) => basics.append(&mut vec),
             Render::Transparent(instanced, _) => basics.push(instanced),
             Render::Transparents(mut vec, _) => basics.append(&mut vec),
-            Render::GUI(flat) => flats.push(flat),
+            #[cfg(feature = "ui")]
+            Render::GUI(flat) => flats.0.push(flat),
             Render::Terrain(flat) => geoms.push(flat),
             Render::Composed(renders) => renders
                 .into_iter()
-                .map(|render| render.set_pick_pipelines(ctx, render_pass, basics, flats, geoms))
-                .collect(),
-            Render::Clipped(_, render) => {
-                render.set_pick_pipelines(ctx, render_pass, basics, flats, geoms)
-            }
+                .for_each(|render| render.collect_pick_batches(basics, flats, geoms)),
+            Render::Clipped(_, render) => render.collect_pick_batches(basics, flats, geoms),
             // Picking is not supported for custom renders
-            Render::Custom(_) | Render::CustomOpaque(_) => (),
+            Render::Custom(_) | Render::CustomOpaque(_) | Render::CustomLit(_) => (),
             Render::None => (),
         }
     }

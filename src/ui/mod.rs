@@ -1,32 +1,32 @@
-pub mod layout;
-pub mod text_label;
-pub mod image;
-pub mod container;
 pub mod background;
-pub mod card;
 pub mod button;
+pub mod card;
 pub mod checkbox;
+pub mod container;
+pub mod grid;
+pub mod image;
+pub mod layout;
+pub mod scroll;
 pub mod slider;
 pub mod text_input;
-pub mod grid;
-pub mod vstack;
-pub mod scroll;
+pub mod text_label;
 pub mod value;
+pub mod vstack;
 
-pub use image::{HAlign, VAlign};
-pub use container::Container;
-pub use layout::{Layout, UIElement};
 pub use background::{Background, BackgroundTexture};
-pub use card::Card;
 pub use button::Button;
-pub use text_label::TextLabel;
+pub use card::Card;
 pub use checkbox::Checkbox;
+pub use container::Container;
+pub use grid::Grid;
+pub use image::{HAlign, VAlign};
+pub use layout::{Layout, UIElement};
+pub use scroll::ScrollContainer;
 pub use slider::Slider;
 pub use text_input::TextInput;
-pub use grid::Grid;
-pub use vstack::VStack;
-pub use scroll::ScrollContainer;
+pub use text_label::TextLabel;
 pub use value::Value;
+pub use vstack::VStack;
 
 /// Alignment-based positioning within a parent's bounds.
 ///
@@ -78,8 +78,8 @@ impl Placement {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::image::{HAlign, VAlign};
+    use super::*;
 
     #[test]
     fn resolve_fills_parent_by_default() {

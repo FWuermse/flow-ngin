@@ -195,7 +195,8 @@ impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for Checkbox<S, E> {
     fn on_render<'pass>(&self) -> Render<'_, 'pass> {
         if self.overlay_checked && self.is_checked() {
             return Render::Composed(
-                [&self.unchecked_icon, &self.checked_icon].into_iter()
+                [&self.unchecked_icon, &self.checked_icon]
+                    .into_iter()
                     .filter_map(|icon| icon.as_ref())
                     .map(|icon| GraphicsFlow::<S, E>::on_render(icon))
                     .collect(),

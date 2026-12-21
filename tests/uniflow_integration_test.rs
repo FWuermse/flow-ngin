@@ -34,7 +34,12 @@ impl GraphicsFlow<State, Event> for GraphicsElement {
         Out::Empty
     }
 
-    fn on_click(&mut self, _: &Context, state: &mut State, _: flow_ngin::pick::PickId) -> Out<State, Event> {
+    fn on_click(
+        &mut self,
+        _: &Context,
+        state: &mut State,
+        _: flow_ngin::pick::PickId,
+    ) -> Out<State, Event> {
         state.click();
         Out::Empty
     }
@@ -126,9 +131,7 @@ impl GraphicsFlow<State, Event> for GraphicsElement {
 #[cfg(feature = "integration-tests")]
 fn should_not_be_emty_after_render() {
     let model_constructor: FlowConstructor<State, Event> = Box::new(|_| {
-        Box::pin(async move {
-            Box::new(GraphicsElement()) as Box<dyn GraphicsFlow<_, _>>
-        })
+        Box::pin(async move { Box::new(GraphicsElement()) as Box<dyn GraphicsFlow<_, _>> })
     });
 
     let err = flow_ngin::flow::run(vec![model_constructor]);
@@ -137,6 +140,6 @@ fn should_not_be_emty_after_render() {
         Err(e) => {
             println!("{}", e);
             panic!("{}", e);
-        },
+        }
     }
 }

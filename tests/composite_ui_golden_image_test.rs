@@ -1,8 +1,8 @@
-#[cfg(feature = "integration-tests")]
+#![cfg(all(feature = "integration-tests", feature = "ui"))]
+
 mod common;
 
 #[test]
-#[cfg(feature = "integration-tests")]
 fn should_match_composite_ui_render() {
     use std::sync::Arc;
 
@@ -10,23 +10,20 @@ fn should_match_composite_ui_render() {
     use flow_ngin::{
         context::InitContext,
         ui::{
+            HAlign, VAlign,
             background::BackgroundTexture,
             button::Button,
             card::Card,
             container::Container,
             image::{Atlas, Icon},
             text_label::TextLabel,
-            HAlign, VAlign,
         },
     };
 
     golden_image_test!(async move |ctx: InitContext| {
-        let atlas = Arc::new(
-            Atlas::new(&ctx.device, &ctx.queue, "card_atlas.png", 16, 16).await,
-        );
-        let card_bg = Arc::new(
-            BackgroundTexture::new(&ctx.device, &ctx.queue, "card_bg.png").await,
-        );
+        let atlas = Arc::new(Atlas::new(&ctx.device, &ctx.queue, "card_atlas.png", 16, 16).await);
+        let card_bg =
+            Arc::new(BackgroundTexture::new(&ctx.device, &ctx.queue, "card_bg.png").await);
 
         TestUIRender::new(
             move |ctx| {
@@ -42,14 +39,22 @@ fn should_match_composite_ui_render() {
                 let attack_btn = Button::<FrameCounter, ()>::new()
                     .width(160)
                     .height(50)
-                    .with_text(TextLabel::new("Attack").font_size(18.0).color([255, 255, 255]))
+                    .with_text(
+                        TextLabel::new("Attack")
+                            .font_size(18.0)
+                            .color([255, 255, 255]),
+                    )
                     .fill(Icon::from_color(ctx, [180, 60, 60, 255]))
                     .halign(HAlign::Center);
 
                 let defend_btn = Button::<FrameCounter, ()>::new()
                     .width(160)
                     .height(50)
-                    .with_text(TextLabel::new("Defend").font_size(18.0).color([255, 255, 255]))
+                    .with_text(
+                        TextLabel::new("Defend")
+                            .font_size(18.0)
+                            .color([255, 255, 255]),
+                    )
                     .fill(Icon::from_color(ctx, [60, 60, 180, 255]))
                     .halign(HAlign::Right);
 

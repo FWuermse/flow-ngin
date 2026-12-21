@@ -22,8 +22,8 @@ use crate::{
     context::{Context, MouseState},
     data_structures::model::DrawModel,
     flow::GraphicsFlow,
-    render::{Flat, Geometry, Instanced},
-    resources::pick::{load_pick_model, load_pick_texture},
+    render::{Geometry, GuiBatch, Instanced},
+    resources::pick::load_pick_model,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -159,7 +159,7 @@ pub(crate) fn draw_to_pick_buffer<State, Event: Send>(
         });
 
         let mut basics: Vec<Instanced> = Vec::new();
-        let mut flats: Vec<Flat> = Vec::new();
+        let mut flats = GuiBatch::default();
         let mut geoms: Vec<Geometry> = Vec::new();
         /*
            We support graphics flow that handle pick IDs internally. Thus, we store the
@@ -178,15 +178,11 @@ pub(crate) fn draw_to_pick_buffer<State, Event: Send>(
         flows.iter_mut().enumerate().for_each(|(idx, flow)| {
             let render = flow.on_render();
             render.map_ids(idx, &mut translation);
-            render.set_pick_pipelines(&ctx, &mut render_pass, &mut basics, &mut flats, &mut geoms);
+            render.collect_pick_batches(&mut basics, &mut flats, &mut geoms);
         });
 
         render_pass.set_pipeline(&ctx.pipelines.pick);
         for instanced in basics.iter_mut() {
-            if instanced.amount == 0 {
-                log::debug!("Cannot pick empty render.");
-                continue;
-            }
             let Some(amount) = instanced.checked_amount("pick") else {
                 continue;
             };
@@ -197,28 +193,11 @@ pub(crate) fn draw_to_pick_buffer<State, Event: Send>(
                 &pick_model,
                 0..amount,
                 &ctx.camera.bind_group,
-                &ctx.light.bind_group,
+                ctx.sun_bind_group(),
             );
         }
 
-        render_pass.set_pipeline(&ctx.pipelines.flat_pick);
-        render_pass.set_bind_group(1, &ctx.screen_size.bind_group, &[]);
-        for flat in flats {
-            let pick_group = load_pick_texture(flat.id, &ctx.device);
-            render_pass.set_bind_group(0, &pick_group, &[]);
-            render_pass.set_vertex_buffer(0, flat.vertex.slice(..));
-            render_pass.set_index_buffer(flat.index.slice(..), wgpu::IndexFormat::Uint16);
-            let amount: Result<u32, _> = flat.amount.try_into();
-            match amount {
-                Err(e) => log::error!(
-                    "Failed to render flat object with id {:?}. Maximum amount of supported instances is {}. Error: {}",
-                    flat.id,
-                    u32::MAX,
-                    e
-                ),
-                Ok(amount) => render_pass.draw_indexed(0..amount, 0, 0..1),
-            }
-        }
+        flats.pick(ctx, &mut render_pass);
     }
 
     let output_buffer_size = (u32_size * (width) * (height)) as wgpu::BufferAddress;
@@ -293,7 +272,9 @@ pub(crate) fn draw_to_pick_buffer<State, Event: Send>(
         let id = async_runtime.block_on(future_id);
         // TODO: eventually filter for default ID and return empty flow_ids.
         // `on_click` should not listen to default ID (Should rather listen to mouse events directly in that case)
-        return translation.get(&PickId(id)).map(|flow_ids| (id, flow_ids.clone()));
+        return translation
+            .get(&PickId(id))
+            .map(|flow_ids| (id, flow_ids.clone()));
     }
 }
 
@@ -346,7 +327,9 @@ async fn read_texture_buffer(
         .unwrap();
     rx.receive().await.unwrap().unwrap();
 
-    let data = buffer_slice.get_mapped_range().expect("GPU readback buffer must be mapped");
+    let data = buffer_slice
+        .get_mapped_range()
+        .expect("GPU readback buffer must be mapped");
     // [(0, 0, 0, 0), (0`, 255, 0, 255), (0, 0, 0, 0),
     // (0, 0, 0, 0), (0, 255, 0, 255), (0, 0, 0, 0)]
     let rgba_u32 = pick_id_from_buffer(
@@ -406,7 +389,10 @@ mod tests {
     fn pick_id_from_buffer_exact_boundary() {
         // Exactly enough data: 2 pixels = 8 bytes, width=2
         // Reading pixel at (1,0): pick_index=4, need bytes 4,5,6,7
-        let data: Vec<u8> = vec![0; 4].into_iter().chain(vec![0xAB, 0xCD, 0xEF, 0x12]).collect();
+        let data: Vec<u8> = vec![0; 4]
+            .into_iter()
+            .chain(vec![0xAB, 0xCD, 0xEF, 0x12])
+            .collect();
         let id = pick_id_from_buffer(&data, 2, 1.0, 1.0, 1.0, 0.0);
         assert_eq!(id, 0x12EFCDAB);
     }
@@ -417,6 +403,9 @@ mod tests {
         let mut data: Vec<u8> = vec![0; 16];
         data[0] = 42;
         let id = pick_id_from_buffer(&data, 2, 1.0, 1.0, -1.0, 0.0);
-        assert_eq!(id, 0, "negative mouse coords must return 0, not read pixel (0,0)");
+        assert_eq!(
+            id, 0,
+            "negative mouse coords must return 0, not read pixel (0,0)"
+        );
     }
 }

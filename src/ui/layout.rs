@@ -6,7 +6,14 @@ use crate::flow::GraphicsFlow;
 /// its absolute pixel position from its declared alignment and updates its
 /// GPU resources accordingly.
 pub trait Layout {
-    fn resolve(&mut self, parent_x: u32, parent_y: u32, parent_w: u32, parent_h: u32, queue: &wgpu::Queue);
+    fn resolve(
+        &mut self,
+        parent_x: u32,
+        parent_y: u32,
+        parent_w: u32,
+        parent_h: u32,
+        queue: &wgpu::Queue,
+    );
 }
 
 /// Supertrait combining [`GraphicsFlow`] and [`Layout`].

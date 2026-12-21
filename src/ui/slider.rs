@@ -4,12 +4,7 @@ use crate::{
     context::{Context, MouseButtonState},
     flow::{GraphicsFlow, Out},
     render::Render,
-    ui::{
-        HAlign, Placement, VAlign,
-        image::Icon,
-        layout::Layout,
-        value::Value,
-    },
+    ui::{HAlign, Placement, VAlign, image::Icon, layout::Layout, value::Value},
 };
 
 /// A draggable slider that binds to a `Value<f32>` in the range `[0.0, 1.0]`.
@@ -189,7 +184,9 @@ impl<S: 'static, E: Send + 'static> Layout for Slider<S, E> {
         parent_h: u32,
         queue: &wgpu::Queue,
     ) {
-        let (x, y, w, h) = self.placement.resolve(parent_x, parent_y, parent_w, parent_h);
+        let (x, y, w, h) = self
+            .placement
+            .resolve(parent_x, parent_y, parent_w, parent_h);
         self.x = x;
         self.y = y;
         self.width = w;
@@ -202,7 +199,9 @@ impl<S: 'static, E: Send + 'static> Layout for Slider<S, E> {
 
 impl<S: 'static, E: Send + 'static> GraphicsFlow<S, E> for Slider<S, E> {
     fn on_init(&mut self, ctx: &mut Context, _: &mut S) -> Out<S, E> {
-        let (x, y, w, h) = self.placement.resolve(0, 0, ctx.config.width, ctx.config.height);
+        let (x, y, w, h) = self
+            .placement
+            .resolve(0, 0, ctx.config.width, ctx.config.height);
         self.x = x;
         self.y = y;
         self.width = w;
